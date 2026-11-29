@@ -149,19 +149,19 @@ export function PublishStep() {
     <div className="space-y-6 w-full min-w-0">
       {/* Viral SEO Studio Card */}
       <div className="apple-card p-4 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex-1 min-w-[240px]">
             <h2 className="text-xl font-bold tracking-tight">5. SEO Viral & Tự Động Đăng Kênh</h2>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
               Chọn tiêu đề dễ viral, bình luận ghim kéo tương tác, hashtag và đặt lịch tự động đăng YouTube / TikTok.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleGenerateViralSeo}
               disabled={generatingSeo}
-              className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="apple-btn-secondary px-3.5 h-9 text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               {generatingSeo ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -173,7 +173,7 @@ export function PublishStep() {
             <button
               type="button"
               onClick={saveSeoAndCompliance}
-              className="apple-btn-secondary px-4 py-2 text-xs whitespace-nowrap shrink-0"
+              className="apple-btn-secondary px-4 h-9 text-xs whitespace-nowrap shrink-0"
             >
               Lưu Metadata
             </button>
@@ -187,7 +187,7 @@ export function PublishStep() {
               <Flame className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
               3 Biến thể Tiêu đề dễ Viral (A/B/C):
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-stretch">
               {seo.viralTitleVariants.map((v, idx) => {
                 const selected = seo.youtubeTitle === v.title;
                 return (
@@ -201,7 +201,7 @@ export function PublishStep() {
                       setSeo({ ...seo, youtubeTitle: v.title.slice(0, 100) });
                       notify('Đã áp dụng tiêu đề viral!', 'success');
                     }}
-                    className={`relative apple-inset p-3 text-left transition-colors border ${
+                    className={`relative apple-inset p-3 text-left transition-colors border h-full flex flex-col justify-between gap-1.5 ${
                       selected
                         ? 'border-transparent bg-[var(--accent-blue-soft)]'
                         : 'border-[var(--border-hairline)] hover:border-[var(--accent-blue)]'

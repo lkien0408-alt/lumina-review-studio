@@ -199,7 +199,7 @@ export function VoiceStep() {
       {/* Engine & Voice Selection */}
       <div className="apple-card p-4 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
+          <div className="flex-1 min-w-[240px]">
             <h2 className="text-xl font-bold tracking-tight">3. Phòng Thu Giọng Đọc Tự Nhiên</h2>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
               Hỗ trợ 11 ngôn ngữ bản xứ kèm xử lý làm ấm giọng tự nhiên. Phát từng bản thu độc lập, tự động ngắt đoạn cũ để không bao giờ bị đè tiếng.
@@ -298,7 +298,7 @@ export function VoiceStep() {
                   setVoiceId(v.id);
                   saveVoicePatch({ voiceId: v.id, voiceLabel: v.label });
                 }}
-                className={`relative p-4 rounded-2xl cursor-pointer transition-colors border flex flex-col justify-between gap-2.5 ${
+                className={`relative p-4 rounded-2xl cursor-pointer transition-colors border h-full flex flex-col justify-between gap-2.5 ${
                   active
                     ? 'border-transparent bg-[var(--accent-blue-soft)]'
                     : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] hover:border-[var(--border-strong)]'
@@ -321,7 +321,7 @@ export function VoiceStep() {
                       {v.badge}
                     </span>
                   </div>
-                  <p className="text-xs text-[var(--text-secondary)] mt-1.5 leading-relaxed">
+                  <p className="text-xs text-[var(--text-secondary)] mt-1.5 leading-relaxed line-clamp-2 min-h-[38px]">
                     {v.description}
                   </p>
                 </div>
@@ -650,7 +650,7 @@ export function VoiceStep() {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-stretch">
           {bgmPresets.map((p) => {
             const active = project.mixConfig.bgmPreset === p.id;
             return (
@@ -658,14 +658,14 @@ export function VoiceStep() {
                 key={p.id}
                 type="button"
                 onClick={() => handleSelectBgm(p.id)}
-                className={`p-3 rounded-2xl text-left border transition-all ${
+                className={`p-3 rounded-2xl text-left border transition-all h-full flex flex-col justify-between ${
                   active
                     ? 'border-[var(--accent-blue)] bg-[var(--accent-blue-soft)]'
                     : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]'
                 }`}
               >
                 <div className="text-xs font-semibold">{p.label}</div>
-                <div className="text-[10.5px] text-[var(--text-secondary)] mt-1 line-clamp-2">
+                <div className="text-[10.5px] text-[var(--text-secondary)] mt-1 line-clamp-2 min-h-[28px]">
                   {p.description}
                 </div>
               </button>

@@ -99,17 +99,17 @@ export function CommunityHub() {
     <div className="space-y-5">
       {/* Top Facebook-style Community Header Bar */}
       <div className="apple-card p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+        <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
           <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-[#0071E3] to-[#5856D6] text-white flex items-center justify-center shrink-0 shadow-sm">
             <Flame className="w-4 h-4" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-sm sm:text-base font-bold tracking-tight">
                 Lumina Connect • Cộng Đồng Creator
               </h1>
               <span
-                className={`text-[10.5px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                className={`text-[10.5px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   wsConnected
                     ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
                     : 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
@@ -119,42 +119,44 @@ export function CommunityHub() {
                 {wsConnected ? `Trực tuyến (${onlineUsers.length})` : 'Đang kết nối...'}
               </span>
             </div>
-            <p className="text-[11.5px] text-[var(--text-secondary)]">
+            <p className="text-[11.5px] text-[var(--text-secondary)] mt-0.5 leading-snug">
               Thảo luận mẹo YPP, chia sẻ công thức Studio, nhắn tin Messenger, gọi Video 1-1 & phát Livestream trực tiếp
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 sm:w-52 min-w-[160px]">
+        <div className="w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+          <div className="relative w-full sm:flex-1 lg:w-52">
             <Search className="w-3.5 h-3.5 text-[var(--text-tertiary)] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm kinh nghiệm, công thức..."
-              className="apple-input w-full pl-8 pr-3 py-2 text-xs"
+              className="apple-input w-full h-9 pl-8 pr-3 text-xs"
             />
           </div>
 
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.96 }}
-            onClick={() => setLiveLauncherOpen(true)}
-            className="px-3.5 py-2 rounded-full bg-gradient-to-r from-[#EF4444] to-[#EC4899] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm shrink-0"
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span>Phát Live</span>
-          </motion.button>
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => setLiveLauncherOpen(true)}
+              className="h-9 px-3.5 rounded-full bg-gradient-to-r from-[#EF4444] to-[#EC4899] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm shrink-0 whitespace-nowrap"
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>Phát Live</span>
+            </motion.button>
 
-          <button
-            type="button"
-            onClick={() => setGroupModalOpen(true)}
-            className="apple-btn-primary px-3.5 py-2 text-xs flex items-center gap-1.5 shrink-0"
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Mở Phòng Call</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setGroupModalOpen(true)}
+              className="apple-btn-primary h-9 px-3.5 text-xs flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span>Mở Phòng Call</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -172,30 +174,22 @@ export function CommunityHub() {
                   `linear-gradient(135deg, ${profile.avatarColor} 0%, #4F46E5 100%)`,
               }}
             />
-            <div className="px-4 pb-4 -mt-7 space-y-3">
-              <div className="flex items-end justify-between gap-2">
-                <div className="flex items-end gap-2.5 min-w-0">
-                  {profile.avatarUrl ? (
-                    <img
-                      src={profile.avatarUrl}
-                      alt={profile.displayName}
-                      className="w-12 h-12 rounded-full object-cover border-2 border-[var(--bg-surface)] shadow-md shrink-0"
-                    />
-                  ) : (
-                    <div
-                      className="w-12 h-12 rounded-full flex items-center justify-center text-2xl text-white border-2 border-[var(--bg-surface)] shadow-md shrink-0 select-none"
-                      style={{ backgroundColor: profile.avatarColor }}
-                    >
-                      {profile.avatarEmoji}
-                    </div>
-                  )}
-                  <div className="min-w-0 pt-5">
-                    <div className="text-sm font-bold truncate">{profile.displayName}</div>
-                    <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                      {profile.role}
-                    </div>
+            <div className="px-4 pb-4 space-y-3">
+              <div className="flex items-end justify-between gap-2 -mt-7">
+                {profile.avatarUrl ? (
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.displayName}
+                    className="w-14 h-14 rounded-full object-cover ring-4 ring-[var(--bg-surface)] shadow-md shrink-0 bg-[var(--bg-surface)]"
+                  />
+                ) : (
+                  <div
+                    className="w-14 h-14 rounded-full flex items-center justify-center text-2xl text-white ring-4 ring-[var(--bg-surface)] shadow-md shrink-0 select-none"
+                    style={{ backgroundColor: profile.avatarColor }}
+                  >
+                    {profile.avatarEmoji}
                   </div>
-                </div>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -209,18 +203,25 @@ export function CommunityHub() {
                       setEditingProfile((v) => !v);
                     }
                   }}
-                  className="p-1.5 rounded-full hover:bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] shrink-0"
+                  className="mt-8 p-1.5 rounded-full hover:bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] shrink-0"
                   title="Chỉnh hồ sơ hiển thị"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                 </button>
               </div>
 
+              <div className="min-w-0">
+                <div className="text-sm font-bold leading-snug truncate">{profile.displayName}</div>
+                <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                  {profile.role}
+                </div>
+              </div>
+
               {!authUser && (
                 <button
                   type="button"
                   onClick={() => openAuthModal('login')}
-                  className="apple-btn-primary w-full py-2 text-xs flex items-center justify-center gap-1.5"
+                  className="apple-btn-primary w-full h-9 text-xs flex items-center justify-center gap-1.5"
                 >
                   <LogIn className="w-3.5 h-3.5" />
                   <span>Đăng Nhập / Tạo Tài Khoản</span>
@@ -271,7 +272,7 @@ export function CommunityHub() {
                 <button
                   type="button"
                   onClick={handleSaveProfile}
-                  className="apple-btn-primary w-full py-1.5 text-xs flex items-center justify-center gap-1"
+                  className="apple-btn-primary w-full h-9 text-xs flex items-center justify-center gap-1"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>Lưu Hồ Sơ</span>
@@ -281,11 +282,11 @@ export function CommunityHub() {
               <button
                 type="button"
                 onClick={switchTabIdentity}
-                className="w-full apple-btn-secondary py-1.5 px-3 text-[11px] flex items-center justify-center gap-1.5"
+                className="w-full apple-btn-secondary h-9 px-3 text-[11px] flex items-center justify-center gap-1.5"
                 title="Tạo danh tính tách biệt cho tab hiện tại để test gọi & xem live 2 tab trên cùng 1 máy"
               >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Tạo Danh Tính Tab Riêng (Test 2 Tab)</span>
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Tạo Danh Tính Tab Riêng (Test 2 Tab)</span>
             </button>
           )}
             </div>
@@ -331,14 +332,14 @@ export function CommunityHub() {
             </div>
             {activeProject ? (
               <>
-                <p className="text-xs font-bold truncate">{activeProject.title}</p>
+                <p className="text-xs font-bold line-clamp-2 leading-snug">{activeProject.title}</p>
                 <p className="text-[11px] text-[var(--text-secondary)]">
                   YPP {compliance?.score ?? '--'}/100 • {activeProject.targetFormat}
                 </p>
                 <button
                   type="button"
                   onClick={() => setActiveView('script')}
-                  className="apple-btn-secondary w-full py-1.5 text-xs"
+                  className="apple-btn-secondary w-full h-9 text-xs"
                 >
                   Quay lại Biên Tập Dự Án
                 </button>
@@ -351,7 +352,7 @@ export function CommunityHub() {
                 <button
                   type="button"
                   onClick={() => setActiveView('express')}
-                  className="apple-btn-primary w-full py-1.5 text-xs flex items-center justify-center gap-1"
+                  className="apple-btn-primary w-full h-9 text-xs flex items-center justify-center gap-1"
                 >
                   <Zap className="w-3.5 h-3.5" />
                   <span>Mở Tạo Video 1 Chạm</span>
@@ -425,8 +426,11 @@ export function CommunityHub() {
               ))}
 
               {liveStreams.length === 0 && groupRooms.length === 0 && (
-                <div className="flex-1 min-w-[200px] apple-inset px-4 py-3 text-xs text-[var(--text-secondary)] flex items-center justify-between gap-3">
-                  <span>Chưa có phòng Live nào đang phát — bấm <strong>Phát Live</strong> hoặc <strong>Mở Phòng Call</strong> để mở phiên đầu tiên!</span>
+                <div className="flex-1 min-w-[200px] h-32 apple-inset px-4 py-3 text-xs text-[var(--text-secondary)] flex items-center leading-relaxed">
+                  <span>
+                    Chưa có phòng Live nào đang phát — bấm <strong>Phát Live</strong> hoặc{' '}
+                    <strong>Mở Phòng Call</strong> ở thanh trên để mở phiên đầu tiên!
+                  </span>
                 </div>
               )}
             </div>
@@ -448,7 +452,7 @@ export function CommunityHub() {
 
           {hubTab === 'feed' && (
             <>
-              <PostComposer onOpenGroupCreator={() => setGroupModalOpen(true)} />
+              <PostComposer />
               <div className="space-y-4">
                 {filteredPosts.length === 0 ? (
                   <div className="apple-card p-8 text-center text-xs text-[var(--text-secondary)]">

@@ -67,9 +67,9 @@ export function MessengerDock() {
           whileHover={{ scale: 1.04 }}
           whileTap={{ scale: 0.95 }}
           onClick={() => openChatChannel('room:general')}
-          className="fixed bottom-20 lg:bottom-5 right-4 z-40 apple-btn-primary px-4 py-2.5 text-xs shadow-[var(--shadow-float)] flex items-center gap-2"
+          className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-40 apple-btn-primary w-auto h-10 px-4 text-xs shadow-[var(--shadow-float)] flex items-center gap-2 whitespace-nowrap"
         >
-          <MessageCircle className="w-4 h-4" />
+          <MessageCircle className="w-4 h-4 shrink-0" />
           <span className="hidden sm:inline">Messenger Cộng Đồng</span>
           <span className="sm:hidden">Chat</span>
           {totalUnread > 0 && (
@@ -88,7 +88,7 @@ export function MessengerDock() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 18, scale: 0.96 }}
             transition={SPRING_SNAPPY}
-            className="fixed bottom-16 lg:bottom-4 right-2 sm:right-4 z-40 w-[calc(100vw-16px)] sm:w-[360px] h-[440px] max-h-[75vh] apple-glass bg-[var(--bg-glass-strong)] rounded-2xl border border-[var(--border-strong)] shadow-[var(--shadow-float)] flex flex-col overflow-hidden"
+            className="fixed bottom-20 md:bottom-5 right-2 sm:right-5 z-40 w-[calc(100vw-16px)] sm:w-[360px] h-[440px] max-h-[75vh] apple-glass bg-[var(--bg-glass-strong)] rounded-2xl border border-[var(--border-strong)] shadow-[var(--shadow-float)] flex flex-col overflow-hidden"
           >
             {/* Header */}
             <div className="px-3.5 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 bg-[var(--bg-surface)]/80">

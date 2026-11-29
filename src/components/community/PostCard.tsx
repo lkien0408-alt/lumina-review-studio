@@ -155,11 +155,13 @@ export function PostCard({ post }: { post: CommunityPost }) {
           </div>
 
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-sm font-bold truncate">{post.authorName}</span>
-              <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+              <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] truncate max-w-[180px] shrink-0">
                 {post.authorRole}
               </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 mt-1">
               {topicInfo && (
                 <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)]">
                   {topicInfo.emoji} {topicInfo.shortLabel}
@@ -171,9 +173,9 @@ export function PostCard({ post }: { post: CommunityPost }) {
                   Ghim
                 </span>
               )}
-            </div>
-            <div className="text-[11px] text-[var(--text-tertiary)] mt-0.5">
-              {formatRelativeVi(post.createdAt)}
+              <span className="text-[11px] text-[var(--text-tertiary)]">
+                • {formatRelativeVi(post.createdAt)}
+              </span>
             </div>
           </div>
         </div>
@@ -372,7 +374,7 @@ export function PostCard({ post }: { post: CommunityPost }) {
       )}
 
       {/* Facebook Action Bar */}
-      <div className="pt-2 border-t border-[var(--border-hairline)] grid grid-cols-3 gap-1 relative">
+      <div className="pt-2 border-t border-[var(--border-hairline)] grid grid-cols-3 gap-1.5 relative">
         <div
           className="relative"
           onMouseEnter={() => setShowPicker(true)}
@@ -410,7 +412,7 @@ export function PostCard({ post }: { post: CommunityPost }) {
           <button
             type="button"
             onClick={() => reactToPost(post.id, myReaction || 'like')}
-            className="w-full py-2 px-2 rounded-xl hover:bg-[var(--bg-surface-muted)] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors"
+            className="w-full h-9 px-2 rounded-xl hover:bg-[var(--bg-surface-muted)] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap"
             style={activeReactionMeta ? { color: activeReactionMeta.color } : undefined}
           >
             {activeReactionMeta ? (
@@ -420,7 +422,7 @@ export function PostCard({ post }: { post: CommunityPost }) {
               </>
             ) : (
               <>
-                <ThumbsUp className="w-4 h-4" />
+                <ThumbsUp className="w-4 h-4 shrink-0" />
                 <span>Thích</span>
               </>
             )}
@@ -430,9 +432,9 @@ export function PostCard({ post }: { post: CommunityPost }) {
         <button
           type="button"
           onClick={() => setShowComments(true)}
-          className="py-2 px-2 rounded-xl hover:bg-[var(--bg-surface-muted)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]"
+          className="h-9 px-2 rounded-xl hover:bg-[var(--bg-surface-muted)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] whitespace-nowrap"
         >
-          <MessageCircle className="w-4 h-4" />
+          <MessageCircle className="w-4 h-4 shrink-0" />
           <span>Bình luận</span>
         </button>
 
@@ -440,18 +442,18 @@ export function PostCard({ post }: { post: CommunityPost }) {
           <button
             type="button"
             onClick={() => startCall(authorOnline, 'audio')}
-            className="py-2 px-2 rounded-xl hover:bg-[var(--accent-green-soft)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--accent-green)]"
+            className="h-9 px-2 rounded-xl hover:bg-[var(--accent-green-soft)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--accent-green)] whitespace-nowrap"
           >
-            <Phone className="w-4 h-4" />
+            <Phone className="w-4 h-4 shrink-0" />
             <span>Gọi trao đổi</span>
           </button>
         ) : (
           <button
             type="button"
             onClick={() => bookmarkPost(post.id)}
-            className="py-2 px-2 rounded-xl hover:bg-[var(--bg-surface-muted)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]"
+            className="h-9 px-2 rounded-xl hover:bg-[var(--bg-surface-muted)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] whitespace-nowrap"
           >
-            <Bookmark className="w-4 h-4" />
+            <Bookmark className="w-4 h-4 shrink-0" />
             <span>{isBookmarked ? 'Đã lưu' : 'Lưu mẹo'}</span>
           </button>
         )}

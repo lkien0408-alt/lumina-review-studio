@@ -70,9 +70,9 @@ export function ImportStep() {
   return (
     <div className="space-y-6 w-full min-w-0">
       {/* Hero Import Card */}
-      <div className="apple-card p-5 sm:p-8">
+      <div className="apple-card p-5 sm:p-7">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="max-w-2xl">
+          <div className="max-w-2xl flex-1 min-w-[240px]">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-xs font-semibold mb-3">
               <Globe className="w-3.5 h-3.5" />
               Trung Quốc • Mỹ • Nhật • Hàn • Việt Nam • Châu Âu
@@ -88,7 +88,7 @@ export function ImportStep() {
           <button
             type="button"
             onClick={() => setActiveView('autopilot')}
-            className="apple-btn-secondary px-4 py-2.5 text-xs flex items-center gap-1.5 min-h-[40px]"
+            className="apple-btn-secondary px-4 h-10 text-xs flex items-center gap-1.5 shrink-0 whitespace-nowrap"
           >
             <Flame className="w-4 h-4 text-[var(--accent-amber)]" />
             Tìm Video Đang Hot
@@ -97,14 +97,16 @@ export function ImportStep() {
 
         <form onSubmit={handleImportUrl} className="mt-6 space-y-3">
           <div className="flex flex-col sm:flex-row gap-2.5">
-            <div className="relative flex-1">
-              <Link2 className="w-4 h-4 text-[var(--text-tertiary)] absolute left-4 top-1/2 -translate-y-1/2" />
+            <div className="relative flex-1 min-w-0">
+              <Link2 className="w-4 h-4 text-[var(--text-tertiary)] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="Dán link Douyin, Bilibili, TikTok, YouTube, X, hoặc URL .mp4..."
-                className="apple-input w-full pl-11 pr-28 sm:pr-32 py-3.5 text-sm min-h-[46px]"
+                placeholder="Dán link Douyin, Bilibili, TikTok, YouTube hoặc .mp4..."
+                className={`apple-input w-full h-[46px] pl-10 ${
+                  platformBadge ? 'pr-28 sm:pr-32' : 'pr-4'
+                } text-sm`}
               />
               {platformBadge && (
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 max-w-[105px] sm:max-w-none truncate text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--accent-blue)]">
@@ -115,7 +117,7 @@ export function ImportStep() {
             <button
               type="submit"
               disabled={busy.importing || !url.trim()}
-              className="apple-btn-primary px-6 py-3.5 text-sm flex items-center justify-center gap-2 shrink-0 min-h-[46px]"
+              className="apple-btn-primary px-6 h-[46px] text-sm flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
             >
               {busy.importing ? (
                 <>
@@ -165,7 +167,7 @@ export function ImportStep() {
         </form>
 
         {/* Upload & Sample starter split */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-6 items-stretch">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -179,7 +181,7 @@ export function ImportStep() {
               if (f) uploadLocalVideo(f);
             }}
             onClick={() => fileInputRef.current?.click()}
-            className={`apple-inset p-5 flex items-center gap-4 cursor-pointer transition-all border-2 border-dashed ${
+            className={`apple-inset p-5 h-full flex items-center gap-4 cursor-pointer transition-all border-2 border-dashed ${
               dragActive
                 ? 'border-[var(--accent-blue)] bg-[var(--accent-blue-soft)]'
                 : 'border-[var(--border-strong)] hover:border-[var(--accent-blue)]'
@@ -313,7 +315,7 @@ export function ImportStep() {
                 <div
                   key={p.id}
                   onClick={() => selectProject(p.id)}
-                  className={`p-4 rounded-2xl cursor-pointer transition-all border ${
+                  className={`p-4 rounded-2xl cursor-pointer transition-all border h-full flex flex-col justify-between ${
                     isSelected
                       ? 'border-[var(--accent-blue)] bg-[var(--accent-blue-soft)]'
                       : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] hover:border-[var(--border-strong)]'

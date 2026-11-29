@@ -200,7 +200,7 @@ export function AutoPilotView() {
       {/* Master Auto-Pilot Config */}
       <div className="apple-card p-4 sm:p-6 lg:p-7 space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
+          <div className="flex-1 min-w-[240px]">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-amber-soft)] text-[var(--accent-amber)] text-xs font-semibold mb-2">
               <Radar className="w-3.5 h-3.5" />
               Săn Video Hot & Auto-Pilot Đa Quốc Gia
@@ -217,9 +217,9 @@ export function AutoPilotView() {
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => handleSave({ enabled: !config.enabled })}
-            className={`px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 transition-all min-h-[42px] shrink-0 ${
+            className={`px-4 h-10 rounded-full text-xs font-semibold flex items-center gap-2 transition-all shrink-0 whitespace-nowrap ${
               config.enabled
-                ? 'bg-[var(--accent-green)] text-white shadow-sm'
+                ? 'bg-[var(--accent-green)] text-white shadow-sm border border-transparent'
                 : 'apple-btn-secondary'
             }`}
           >
@@ -233,7 +233,7 @@ export function AutoPilotView() {
         </div>
 
         {/* 1-Click Automation Blueprints */}
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
               <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent-blue)]" />
@@ -244,7 +244,7 @@ export function AutoPilotView() {
               whileTap={{ scale: 0.95 }}
               disabled={busy.optimizingAi}
               onClick={handleAiTune}
-              className="apple-btn-primary px-3.5 py-1.5 text-xs flex items-center gap-1.5"
+              className="apple-btn-primary h-9 px-3.5 text-xs flex items-center gap-1.5 whitespace-nowrap"
             >
               {busy.optimizingAi ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -254,7 +254,7 @@ export function AutoPilotView() {
               <span>{busy.optimizingAi ? 'Đang cân chỉnh...' : 'AI Tự Cải Tiến Lịch Quét'}</span>
             </motion.button>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {STUDIO_BLUEPRINTS.map((bp) => (
               <motion.button
                 key={bp.id}
@@ -263,10 +263,10 @@ export function AutoPilotView() {
                 whileTap={{ scale: 0.96 }}
                 transition={SPRING_SNAPPY}
                 onClick={() => applyBlueprint(bp)}
-                className="apple-btn-secondary px-3 py-1.5 text-[11px] flex items-center gap-1.5"
+                className="apple-btn-secondary w-full h-10 px-3 text-[11px] flex items-center justify-start gap-2 min-w-0"
               >
-                <span className={`w-2 h-2 rounded-full bg-gradient-to-r ${bp.gradient} shrink-0`} />
-                <span>{bp.name}</span>
+                <span className={`w-2.5 h-2.5 rounded-full bg-gradient-to-r ${bp.gradient} shrink-0`} />
+                <span className="truncate font-semibold">{bp.name}</span>
               </motion.button>
             ))}
           </div>
@@ -308,14 +308,15 @@ export function AutoPilotView() {
           <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-2">
             Chủ đề muốn lấy ({config.topics.length} chủ đề)
           </label>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
             {NICHE_OPTIONS.map((n) => (
               <LiquidOptionChip
                 key={n.id}
                 active={config.topics.includes(n.id)}
                 onClick={() => toggleTopic(n.id)}
+                className="w-full justify-start"
               >
-                {n.label}
+                <span className="truncate">{n.label}</span>
               </LiquidOptionChip>
             ))}
           </div>
@@ -326,16 +327,19 @@ export function AutoPilotView() {
           <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-2">
             Quốc gia & nền tảng nguồn ({config.regions.length} khu vực)
           </label>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
             {REGION_OPTIONS.map((r) => (
               <LiquidOptionChip
                 key={r.id}
                 accent="amber"
                 active={config.regions.includes(r.id)}
                 onClick={() => toggleRegion(r.id)}
+                className="w-full justify-start h-[38px]"
               >
-                <span>{r.flag}</span>
-                <span>{r.label}</span>
+                <span className="shrink-0">{r.flag}</span>
+                <span className="truncate whitespace-nowrap" title={r.label}>
+                  {r.label.replace(/\s*\(.*?\)/, '')}
+                </span>
               </LiquidOptionChip>
             ))}
           </div>
@@ -363,8 +367,8 @@ export function AutoPilotView() {
             />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+            <div className="lg:col-span-4">
               <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
                 Khung hình đầu ra
               </label>
@@ -381,7 +385,7 @@ export function AutoPilotView() {
               />
             </div>
 
-            <div>
+            <div className="lg:col-span-4">
               <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
                 Lọc thời lượng nguồn
               </label>
@@ -399,7 +403,7 @@ export function AutoPilotView() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="sm:col-span-2 lg:col-span-4 grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
                   Phụ đề
@@ -409,7 +413,7 @@ export function AutoPilotView() {
                   onChange={(e) =>
                     setDraft({ ...config, subtitlePreset: e.target.value as SubtitlePreset })
                   }
-                  className="apple-input w-full px-2.5 py-2 text-xs min-h-[38px]"
+                  className="apple-input w-full h-[38px] px-2.5 py-1.5 text-xs"
                 >
                   {SUBTITLE_PRESETS.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -425,7 +429,7 @@ export function AutoPilotView() {
                 <select
                   value={config.intervalHours}
                   onChange={(e) => setDraft({ ...config, intervalHours: Number(e.target.value) })}
-                  className="apple-input w-full px-2.5 py-2 text-xs min-h-[38px]"
+                  className="apple-input w-full h-[38px] px-2.5 py-1.5 text-xs"
                 >
                   <option value={2}>Mỗi 2 giờ</option>
                   <option value={4}>Mỗi 4 giờ</option>
@@ -439,24 +443,26 @@ export function AutoPilotView() {
         </div>
 
         {/* Keywords + Targets */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+        <div className="space-y-2.5">
           <input
             type="text"
             value={config.customKeywords}
             onChange={(e) => setDraft({ ...config, customKeywords: e.target.value })}
-            placeholder="Từ khóa lọc thêm (VD: iPhone 17, ẩm thực Tứ Xuyên, AI robot...)"
-            className="apple-input px-3.5 py-2.5 text-xs md:col-span-6 min-h-[42px]"
+            placeholder="Từ khóa lọc thêm (iPhone 17, đồ nội địa, AI...)"
+            className="apple-input w-full h-10 px-3.5 text-xs"
           />
-          <div className="md:col-span-6 flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <LiquidOptionChip
               active={config.targetPlatforms.includes('youtube')}
               onClick={() => togglePlatform('youtube')}
+              className="w-full justify-center h-10 whitespace-nowrap"
             >
               Đăng YouTube
             </LiquidOptionChip>
             <LiquidOptionChip
               active={config.targetPlatforms.includes('tiktok')}
               onClick={() => togglePlatform('tiktok')}
+              className="w-full justify-center h-10 whitespace-nowrap"
             >
               Đăng TikTok
             </LiquidOptionChip>
@@ -464,33 +470,34 @@ export function AutoPilotView() {
               accent="amber"
               active={config.autoInsertMemes}
               onClick={() => setDraft({ ...config, autoInsertMemes: !config.autoInsertMemes })}
+              className="w-full justify-center h-10 whitespace-nowrap"
             >
               Tự chèn Meme
             </LiquidOptionChip>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-hairline)]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-[var(--border-hairline)]">
           <button
             type="button"
             onClick={() => handleSave()}
             disabled={saving}
-            className="apple-btn-secondary px-5 py-2.5 text-xs min-h-[42px]"
+            className="apple-btn-secondary w-full sm:w-auto px-5 h-11 text-xs flex items-center justify-center whitespace-nowrap"
           >
             {saving ? 'Đang lưu...' : 'Lưu Cấu Hình Auto-Pilot'}
           </button>
 
-          <div className="flex flex-wrap gap-2.5">
+          <div className="grid grid-cols-1 sm:flex sm:items-center gap-2.5">
             <button
               type="button"
               onClick={handleScanNow}
               disabled={busy.scanningHot}
-              className="apple-btn-secondary px-5 py-2.5 text-xs flex items-center gap-1.5 min-h-[42px]"
+              className="apple-btn-secondary px-5 h-11 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               {busy.scanningHot ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               ) : (
-                <Flame className="w-4 h-4 text-[var(--accent-amber)]" />
+                <Flame className="w-4 h-4 text-[var(--accent-amber)] shrink-0" />
               )}
               <span>Quét Video Hot Ngay</span>
             </button>
@@ -499,12 +506,12 @@ export function AutoPilotView() {
               type="button"
               onClick={handleRunCycle}
               disabled={autoPilotRunning}
-              className="apple-btn-primary px-6 py-2.5 text-xs flex items-center gap-1.5 min-h-[42px]"
+              className="apple-btn-primary px-6 h-11 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               {autoPilotRunning ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               ) : (
-                <Play className="w-4 h-4" />
+                <Play className="w-4 h-4 shrink-0" />
               )}
               <span>Chạy 1 Chu Kỳ Tự Động</span>
             </button>
@@ -571,11 +578,11 @@ export function AutoPilotView() {
                   </p>
                 </div>
 
-                <div className="flex flex-wrap sm:grid sm:grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     onClick={() => openPreview(item)}
-                    className="apple-btn-secondary py-2 px-2.5 text-[11px] flex-1 flex items-center justify-center gap-1 min-w-[72px]"
+                    className="apple-btn-secondary h-9 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0 whitespace-nowrap"
                   >
                     <Eye className="w-3 h-3 shrink-0" />
                     <span>Xem</span>
@@ -584,7 +591,7 @@ export function AutoPilotView() {
                     type="button"
                     disabled={busy.importing}
                     onClick={() => importFromUrl(item.url, null, 'import')}
-                    className="apple-btn-secondary py-2 px-2.5 text-[11px] flex-1 flex items-center justify-center gap-1 min-w-[78px]"
+                    className="apple-btn-secondary h-9 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0 whitespace-nowrap"
                   >
                     <Download className="w-3 h-3 shrink-0" />
                     <span>Lấy về</span>
@@ -608,7 +615,7 @@ export function AutoPilotView() {
                         });
                       }
                     }}
-                    className="apple-btn-primary py-2 px-2.5 text-[11px] flex-1 flex items-center justify-center gap-1 min-w-[82px]"
+                    className="apple-btn-primary h-9 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0 whitespace-nowrap"
                   >
                     <Zap className="w-3 h-3 shrink-0" />
                     <span>1 Chạm</span>

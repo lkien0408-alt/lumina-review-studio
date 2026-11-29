@@ -248,7 +248,7 @@ export function ExpressStudio() {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {STUDIO_BLUEPRINTS.map((bp) => {
               const active = selectedBlueprint === bp.id;
               return (
@@ -259,7 +259,7 @@ export function ExpressStudio() {
                   whileTap={{ scale: 0.97 }}
                   transition={SPRING_SNAPPY}
                   onClick={() => applyBlueprint(bp)}
-                  className={`relative p-3.5 rounded-2xl text-left border transition-colors min-w-0 flex flex-col justify-between gap-2 ${
+                  className={`relative p-3.5 rounded-2xl text-left border transition-colors h-full min-w-0 flex flex-col justify-between gap-2.5 ${
                     active
                       ? 'bg-[var(--accent-blue-soft)]/55 border-transparent'
                       : 'bg-[var(--bg-surface-muted)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
@@ -299,27 +299,27 @@ export function ExpressStudio() {
           <div className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wide">
             1. Nguồn Video Gốc
           </div>
-          <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
             <div className="relative flex-1 min-w-0">
-              <Globe className="w-4 h-4 text-[var(--text-tertiary)] absolute left-4 top-1/2 -translate-y-1/2" />
+              <Globe className="w-4 h-4 text-[var(--text-tertiary)] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="Dán link Douyin, Bilibili, TikTok, YouTube, X hoặc URL .mp4..."
-                className="apple-input w-full pl-11 pr-4 py-3 text-sm min-h-[46px]"
+                placeholder="Dán link Douyin, Bilibili, TikTok, YouTube hoặc .mp4..."
+                className="apple-input w-full h-11 pl-10 pr-4 text-sm"
               />
             </div>
 
-            <div className="flex flex-wrap gap-2 shrink-0">
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
               {url.trim() && (
                 <button
                   type="button"
                   onClick={handleFetchSourceOnly}
                   disabled={busy.importing}
-                  className="apple-btn-secondary px-4 py-3 text-xs flex items-center justify-center gap-1.5 min-h-[46px]"
+                  className="col-span-2 sm:col-span-1 apple-btn-secondary h-11 px-4 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <Link2 className="w-4 h-4 text-[var(--accent-blue)]" />
+                  <Link2 className="w-4 h-4 text-[var(--accent-blue)] shrink-0" />
                   <span>Lấy Xem Trước</span>
                 </button>
               )}
@@ -328,9 +328,9 @@ export function ExpressStudio() {
                 type="button"
                 onClick={() => fileRef.current?.click()}
                 disabled={busy.importing}
-                className="apple-btn-secondary px-4 py-3 text-xs flex items-center justify-center gap-1.5 min-h-[46px]"
+                className="apple-btn-secondary h-11 px-4 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <UploadCloud className="w-4 h-4" />
+                <UploadCloud className="w-4 h-4 shrink-0" />
                 <span>Tải MP4</span>
               </button>
               <input
@@ -356,12 +356,12 @@ export function ExpressStudio() {
                   })
                 }
                 disabled={busy.scanningHot}
-                className="apple-btn-secondary px-4 py-3 text-xs flex items-center justify-center gap-1.5 min-h-[46px]"
+                className="apple-btn-secondary h-11 px-4 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 {busy.scanningHot ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 ) : (
-                  <Flame className="w-4 h-4 text-[var(--accent-amber)]" />
+                  <Flame className="w-4 h-4 text-[var(--accent-amber)] shrink-0" />
                 )}
                 <span>Tìm Video Hot</span>
               </button>
@@ -376,15 +376,15 @@ export function ExpressStudio() {
                   <Film className="w-5 h-5 text-[var(--accent-blue)]" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs font-semibold truncate">{project.title}</p>
-                  <p className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate">
+                  <p className="text-xs font-semibold line-clamp-2 leading-snug">{project.title}</p>
+                  <p className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate mt-0.5">
                     {project.sourceRegion} • {project.platform.toUpperCase()} •{' '}
                     {formatSec(project.mediaInfo.duration)} • {project.mediaInfo.width}×
                     {project.mediaInfo.height}
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
@@ -396,9 +396,9 @@ export function ExpressStudio() {
                       duration: project.mediaInfo.duration,
                     })
                   }
-                  className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5"
+                  className="apple-btn-secondary h-9 px-3.5 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <Eye className="w-3.5 h-3.5 text-[var(--accent-blue)]" />
+                  <Eye className="w-3.5 h-3.5 text-[var(--accent-blue)] shrink-0" />
                   <span>Xem Video Gốc</span>
                 </button>
 
@@ -406,12 +406,12 @@ export function ExpressStudio() {
                   type="button"
                   disabled={busy.optimizingAi}
                   onClick={() => aiOptimizeActiveProject()}
-                  className="apple-btn-primary px-3.5 py-2 text-xs flex items-center gap-1.5"
+                  className="apple-btn-primary h-9 px-3.5 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   {busy.optimizingAi ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
-                    <Wand2 className="w-3.5 h-3.5" />
+                    <Wand2 className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span>AI Tự Cải Tiến</span>
                 </button>
@@ -483,10 +483,10 @@ export function ExpressStudio() {
                     key={eng}
                     type="button"
                     onClick={() => handleExpressEngineChange(eng)}
-                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold transition-colors ${
+                    className={`h-7 px-2.5 rounded-full text-[10.5px] font-semibold border transition-colors flex items-center justify-center ${
                       voiceEngine === eng
-                        ? 'bg-[var(--accent-blue)] text-white shadow-sm'
-                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        ? 'bg-[var(--accent-blue)] text-white border-transparent shadow-sm'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)]'
                     }`}
                   >
                     {eng === 'edge'
@@ -500,38 +500,48 @@ export function ExpressStudio() {
             </div>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-              <select
-                value={voiceId}
-                onChange={(e) => setVoiceId(e.target.value)}
-                className="apple-input flex-1 min-w-0 px-3 py-2 text-xs font-medium"
-              >
-                {expressFilteredVoices.length === 0 ? (
-                  <option value={voiceId}>{voiceId}</option>
-                ) : (
-                  expressFilteredVoices.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label} — {v.badge}
-                    </option>
-                  ))
-                )}
-              </select>
+              <div className="relative w-full sm:flex-1 min-w-0 h-10 shrink-0 apple-input flex items-center justify-between px-3 gap-2 cursor-pointer">
+                <span className="text-xs font-medium truncate min-w-0">
+                  {(() => {
+                    const matched = expressFilteredVoices.find((v) => v.id === voiceId);
+                    return matched ? `${matched.label} — ${matched.badge}` : voiceId;
+                  })()}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-tertiary)] shrink-0" />
+                <select
+                  aria-label="Chọn model giọng đọc"
+                  value={voiceId}
+                  onChange={(e) => setVoiceId(e.target.value)}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                >
+                  {expressFilteredVoices.length === 0 ? (
+                    <option value={voiceId}>{voiceId}</option>
+                  ) : (
+                    expressFilteredVoices.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label} — {v.badge}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
 
               <button
                 type="button"
                 disabled={auditioningVoice}
                 onClick={handleExpressVoicePreview}
-                className={`apple-btn-secondary px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2 shrink-0 ${
+                className={`apple-btn-secondary h-10 px-4 text-xs font-semibold flex items-center justify-center gap-2 shrink-0 whitespace-nowrap ${
                   playingAudioId === `express-voice-${voiceId}-${outputLanguage}`
                     ? 'border-[var(--accent-blue)] text-[var(--accent-blue)] bg-[var(--accent-blue-soft)]'
                     : ''
                 }`}
               >
                 {auditioningVoice ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 ) : playingAudioId === `express-voice-${voiceId}-${outputLanguage}` ? (
-                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <Square className="w-3.5 h-3.5 fill-current shrink-0" />
                 ) : (
-                  <Volume2 className="w-4 h-4 text-[var(--accent-blue)]" />
+                  <Volume2 className="w-4 h-4 text-[var(--accent-blue)] shrink-0" />
                 )}
                 <AnimatedVoiceWave
                   active={playingAudioId === `express-voice-${voiceId}-${outputLanguage}`}
@@ -548,7 +558,7 @@ export function ExpressStudio() {
           </div>
 
           {/* Niche Interactive Chips */}
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-[11px] font-semibold text-[var(--text-secondary)]">
                 Chủ đề nội dung
@@ -566,26 +576,27 @@ export function ExpressStudio() {
                 />
               </button>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {visibleNiches.map((n) => (
                 <LiquidOptionChip
                   key={n.id}
                   active={niche === n.id}
                   onClick={() => setNiche(n.id)}
+                  className="w-full justify-start !px-2.5 sm:!px-3.5 !text-[11px] sm:!text-xs"
                 >
-                  {n.label}
+                  <span className="truncate">{n.label}</span>
                 </LiquidOptionChip>
               ))}
             </div>
           </div>
 
-          {/* Visual Subtitle Style Cards + Format Toggle */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            <div className="lg:col-span-8 space-y-1.5">
+          {/* Visual Subtitle Style Cards + Balanced Format & Tone Controls */}
+          <div className="space-y-4">
+            <div className="space-y-1.5">
               <label className="block text-[11px] font-semibold text-[var(--text-secondary)]">
                 Kiểu phụ đề hiển thị trong video
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {SUBTITLE_PRESETS.map((sub) => {
                   const active = subtitlePreset === sub.id;
                   return (
@@ -596,7 +607,7 @@ export function ExpressStudio() {
                       whileTap={{ scale: 0.96 }}
                       transition={SPRING_SNAPPY}
                       onClick={() => setSubtitlePreset(sub.id)}
-                      className={`relative p-2.5 rounded-2xl text-left border transition-colors min-w-0 flex flex-col justify-between gap-2 ${
+                      className={`relative p-2.5 rounded-2xl text-left border transition-colors h-full min-w-0 flex flex-col justify-start gap-2 ${
                         active
                           ? 'bg-[var(--bg-surface)] border-transparent shadow-sm'
                           : 'bg-[var(--bg-surface-muted)] border-[var(--border-hairline)]'
@@ -609,14 +620,14 @@ export function ExpressStudio() {
                           className="absolute inset-0 rounded-2xl border-2 border-[var(--accent-blue)] pointer-events-none"
                         />
                       )}
-                      <div className="h-9 rounded-xl bg-gradient-to-br from-slate-800 to-black flex items-center justify-center px-1.5">
+                      <div className="h-9 rounded-xl bg-gradient-to-br from-slate-800 to-black flex items-center justify-center px-1.5 shrink-0">
                         <span className={`px-1.5 py-0.5 text-[9.5px] leading-tight ${sub.previewClass}`}>
                           Review cực nét
                         </span>
                       </div>
                       <div className="min-w-0">
                         <div className="text-[11px] font-bold leading-snug">{sub.label}</div>
-                        <div className="text-[10px] text-[var(--text-secondary)] leading-tight">
+                        <div className="text-[10px] text-[var(--text-secondary)] leading-snug line-clamp-2 min-h-[26px] mt-0.5">
                           {sub.desc}
                         </div>
                       </div>
@@ -626,31 +637,57 @@ export function ExpressStudio() {
               </div>
             </div>
 
-            <div className="lg:col-span-4 space-y-1.5">
-              <label className="block text-[11px] font-semibold text-[var(--text-secondary)]">
-                Khung hình xuất
-              </label>
-              <AnimatedSegmentedControl<AspectRatio>
-                layoutId="expressFormatControl"
-                columns={2}
-                value={targetFormat}
-                onChange={setTargetFormat}
-                options={[
-                  { id: '9:16', label: '9:16 Dọc', sub: 'TikTok / Shorts' },
-                  { id: '16:9', label: '16:9 Ngang', sub: 'YouTube chuẩn' },
-                ]}
-              />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+              <div className="flex flex-col gap-1.5">
+                <label className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                  Khung hình xuất
+                </label>
+                <div className="flex-1 flex">
+                  <AnimatedSegmentedControl<AspectRatio>
+                    layoutId="expressFormatControl"
+                    columns={2}
+                    value={targetFormat}
+                    onChange={setTargetFormat}
+                    options={[
+                      { id: '9:16', label: '9:16 Dọc', sub: 'TikTok / Shorts' },
+                      { id: '16:9', label: '16:9 Ngang', sub: 'YouTube chuẩn' },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                  Văn phong dẫn chuyện
+                </label>
+                <div className="flex-1 flex">
+                  <AnimatedSegmentedControl<ToneType>
+                    layoutId="expressToneControl"
+                    columns={2}
+                    size="sm"
+                    value={tone}
+                    onChange={setTone}
+                    options={[
+                      { id: 'witty', label: 'Hài hước' },
+                      { id: 'deep_analysis', label: 'Công tâm' },
+                      { id: 'friendly', label: 'Gần gũi' },
+                      { id: 'cinematic', label: 'Điện ảnh' },
+                    ]}
+                  />
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
         {/* Step 3: Toggles + Primary Action */}
-        <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3 text-xs">
+        <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex lg:flex-wrap items-center gap-2 text-xs">
             <LiquidOptionChip
               active={autoInsertMemes}
               accent="amber"
               onClick={() => setAutoInsertMemes((v) => !v)}
+              className="w-full sm:w-auto justify-center h-10"
             >
               Tự chèn Meme & SFX
             </LiquidOptionChip>
@@ -659,6 +696,7 @@ export function ExpressStudio() {
               active={autoPublishYoutube}
               disabled={!settings?.youtubeConnected}
               onClick={() => setAutoPublishYoutube((v) => !v)}
+              className="w-full sm:w-auto justify-center h-10"
             >
               Tự đăng YouTube
             </LiquidOptionChip>
@@ -667,6 +705,7 @@ export function ExpressStudio() {
               active={autoPublishTiktok}
               disabled={!settings?.tiktokConnected}
               onClick={() => setAutoPublishTiktok((v) => !v)}
+              className="w-full sm:w-auto justify-center h-10"
             >
               Tự đẩy TikTok
             </LiquidOptionChip>
@@ -677,7 +716,7 @@ export function ExpressStudio() {
             whileTap={{ scale: 0.97 }}
             onClick={handleOneClickExecute}
             disabled={busy.importing || isExpressRunning}
-            className="apple-btn-primary px-6 py-3.5 text-sm flex items-center justify-center gap-2 min-h-[48px] shrink-0"
+            className="apple-btn-primary w-full lg:w-auto px-6 h-11 text-sm flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
           >
             {busy.importing || isExpressRunning ? (
               <>
@@ -854,7 +893,7 @@ export function ExpressStudio() {
                         },
                       })
                     }
-                    className="apple-btn-secondary py-2 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0"
+                    className="apple-btn-secondary h-9 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0 whitespace-nowrap"
                   >
                     <Eye className="w-3 h-3 shrink-0" />
                     <span>Xem trước</span>
@@ -863,7 +902,7 @@ export function ExpressStudio() {
                     type="button"
                     disabled={busy.importing || isExpressRunning}
                     onClick={() => runServerAzFlow({ url: item.url })}
-                    className="apple-btn-primary py-2 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0"
+                    className="apple-btn-primary h-9 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0 whitespace-nowrap"
                   >
                     <Zap className="w-3 h-3 shrink-0" />
                     <span>Làm 1 Chạm</span>

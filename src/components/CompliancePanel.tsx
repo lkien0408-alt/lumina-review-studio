@@ -42,6 +42,14 @@ export function CompliancePanel() {
   const activeDuration = showFinal
     ? project?.fullVoiceoverDuration || project?.mediaInfo.duration
     : project?.mediaInfo.duration;
+  const isPreviewVertical = showFinal
+    ? project?.visualConfig.aspectRatio === '9:16'
+    : (project?.mediaInfo.height || 0) > (project?.mediaInfo.width || 0);
+  const activeAspectLabel = showFinal
+    ? project?.visualConfig.aspectRatio
+    : isPreviewVertical
+      ? '9:16'
+      : '16:9';
 
   return (
     <aside className="flex flex-col gap-4 sticky top-20">
@@ -56,7 +64,7 @@ export function CompliancePanel() {
           </div>
           {project && (
             <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
-              {project.visualConfig.aspectRatio} • {formatSec(activeDuration)}
+              {activeAspectLabel} • {formatSec(activeDuration)}
             </span>
           )}
         </div>
@@ -80,7 +88,11 @@ export function CompliancePanel() {
         )}
 
         {previewUrl ? (
-          <div className="rounded-2xl overflow-hidden bg-black aspect-[9/16] max-h-[260px] mx-auto flex items-center justify-center border border-[var(--border-hairline)]">
+          <div
+            className={`rounded-2xl overflow-hidden bg-black flex items-center justify-center border border-[var(--border-hairline)] ${
+              isPreviewVertical ? 'aspect-[9/16] max-h-[280px] mx-auto' : 'aspect-video w-full'
+            }`}
+          >
             <video
               key={previewUrl}
               src={`${previewUrl}#t=0.5`}

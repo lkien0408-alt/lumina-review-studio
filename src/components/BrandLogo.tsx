@@ -18,18 +18,18 @@ export function BrandLogo({ subtitle }: BrandLogoProps) {
   const coreId = `luminaCore-${uid}`;
 
   return (
-    <div className="flex items-center gap-3 min-w-0 select-none group">
+    <div className="flex items-center gap-2.5 min-w-0 select-none group">
       <motion.div
         whileHover={{ scale: 1.06, rotate: 2 }}
         whileTap={{ scale: 0.96 }}
         transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-        className="relative w-10 h-10 shrink-0"
+        className="relative w-9 h-9 sm:w-10 sm:h-10 shrink-0"
       >
         <svg
           viewBox="0 0 48 48"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
-          className="w-10 h-10 drop-shadow-[0_4px_12px_rgba(0,113,227,0.3)]"
+          className="w-9 h-9 sm:w-10 sm:h-10 drop-shadow-[0_4px_12px_rgba(0,113,227,0.3)]"
           aria-hidden="true"
         >
           <defs>
@@ -101,7 +101,7 @@ export function BrandLogo({ subtitle }: BrandLogoProps) {
             Lumina Studio
           </span>
         </div>
-        <div className="hidden sm:block text-[11px] text-[var(--text-secondary)] truncate max-w-[140px] xl:max-w-[200px] mt-0.5">
+        <div className="hidden xl:block text-[11px] text-[var(--text-secondary)] truncate max-w-[155px] mt-0.5">
           {subtitle || 'Biên Tập Video Đa Quốc Gia'}
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Camera,
@@ -63,6 +63,20 @@ export function AuthGateModal() {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   const showingProfile = Boolean(user && authModalMode === 'profile');
+
+  useEffect(() => {
+    if (authModalMode === 'login' || authModalMode === 'register') {
+      setTab(authModalMode);
+    }
+    if (user && authModalOpen) {
+      setEditName(user.displayName);
+      setEditRole(user.role);
+      setEditBio(user.bio || '');
+      setEditEmoji(user.avatarEmoji);
+      setEditColor(user.avatarColor);
+    }
+    setErrorMsg(null);
+  }, [user, authModalOpen, authModalMode]);
 
   async function handleLoginSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -139,7 +153,7 @@ export function AuthGateModal() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={() => setAuthModalOpen(false)}
         >
           <motion.div
@@ -148,7 +162,7 @@ export function AuthGateModal() {
             exit={{ opacity: 0, scale: 0.94, y: 16 }}
             transition={SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="apple-card w-full max-w-3xl overflow-hidden shadow-[var(--shadow-float)] border border-[var(--border-strong)] relative"
+            className="apple-card w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-[var(--shadow-float)] border border-[var(--border-strong)] relative my-auto"
           >
             <button
               type="button"

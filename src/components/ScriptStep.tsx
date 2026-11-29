@@ -186,7 +186,7 @@ export function ScriptStep() {
       {/* AI Generator Config Card */}
       <div className="apple-card p-4 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
+          <div className="flex-1 min-w-[240px]">
             <h2 className="text-xl font-bold tracking-tight">2. Kịch Bản Review & Chèn Meme</h2>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
               Chuyển thể nội dung sang 11 ngôn ngữ tự nhiên, tự cắt đoạn ngắn &lt;= 5.5s và thêm chữ/sticker Meme + hiệu ứng âm thanh.
@@ -242,45 +242,48 @@ export function ScriptStep() {
           <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-2">
             Văn phong người dẫn
           </label>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {TONES.map((t) => (
               <LiquidOptionChip
                 key={t.id}
                 active={tone === t.id}
                 onClick={() => setTone(t.id)}
+                className="w-full justify-start"
               >
-                {t.label}
+                <span className="truncate">{t.label}</span>
               </LiquidOptionChip>
             ))}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
           <input
             type="text"
             value={customAngle}
             onChange={(e) => setCustomAngle(e.target.value)}
-            placeholder="Góc nhìn riêng (VD: so sánh giá, soi chi tiết lỗi...)"
-            className="apple-input px-3.5 py-2.5 text-xs min-h-[40px]"
+            placeholder="Góc nhìn riêng (so sánh giá, soi lỗi...)"
+            className="apple-input lg:col-span-6 w-full h-10 px-3.5 text-xs"
           />
-          <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={useVocalTags}
-              onChange={(e) => setUseVocalTags(e.target.checked)}
-              className="rounded accent-[var(--accent-blue)]"
-            />
-            Chèn nhịp thở (&lt;short pause&gt;)
-          </label>
-          <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={autoInsertMemes}
-              onChange={(e) => setAutoInsertMemes(e.target.checked)}
-              className="rounded accent-[var(--accent-blue)]"
-            />
-            Tự gợi ý Meme & SFX cao trào
-          </label>
+          <div className="lg:col-span-6 flex flex-wrap sm:flex-nowrap items-center gap-4">
+            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={useVocalTags}
+                onChange={(e) => setUseVocalTags(e.target.checked)}
+                className="rounded accent-[var(--accent-blue)]"
+              />
+              Chèn nhịp thở (&lt;short pause&gt;)
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={autoInsertMemes}
+                onChange={(e) => setAutoInsertMemes(e.target.checked)}
+                className="rounded accent-[var(--accent-blue)]"
+              />
+              Tự gợi ý Meme & SFX cao trào
+            </label>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -410,9 +413,9 @@ export function ScriptStep() {
             const tooLong = segDur > 6.0;
             return (
               <div key={scene.id} className="apple-card p-4 sm:p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="w-7 h-7 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-xs font-bold flex items-center justify-center tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 min-w-[220px]">
+                    <span className="w-7 h-7 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-xs font-bold flex items-center justify-center tabular-nums shrink-0">
                       {idx + 1}
                     </span>
                     <input
@@ -423,19 +426,19 @@ export function ScriptStep() {
                       }
                       onBlur={() => persistScenes(scenes)}
                       placeholder="Tiêu đề thẻ Apple..."
-                      className="apple-input px-3 py-1.5 text-xs font-semibold w-44 sm:w-56"
+                      className="apple-input h-8 px-3 text-xs font-semibold flex-1 min-w-[160px]"
                     />
                     <input
                       type="text"
                       value={scene.scoreTag || ''}
                       onChange={(e) => updateSceneField(scene.id, 'scoreTag', e.target.value)}
                       onBlur={() => persistScenes(scenes)}
-                      placeholder="Điểm (VD: 8.5/10)"
-                      className="apple-input px-2.5 py-1.5 text-xs w-36"
+                      placeholder="Điểm (8.5/10)"
+                      className="apple-input h-8 px-2.5 text-xs w-28 shrink-0"
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
                     <span className="text-[var(--text-secondary)]">Cắt:</span>
                     <input
                       type="number"
@@ -447,7 +450,7 @@ export function ScriptStep() {
                         updateSceneField(scene.id, 'clipStart', Number(e.target.value))
                       }
                       onBlur={() => persistScenes(scenes)}
-                      className="apple-input w-14 px-2 py-1 text-xs text-center tabular-nums"
+                      className="apple-input w-[72px] px-2 py-1 text-xs text-center tabular-nums"
                     />
                     <span>→</span>
                     <input
@@ -460,7 +463,7 @@ export function ScriptStep() {
                         updateSceneField(scene.id, 'clipEnd', Number(e.target.value))
                       }
                       onBlur={() => persistScenes(scenes)}
-                      className="apple-input w-14 px-2 py-1 text-xs text-center tabular-nums"
+                      className="apple-input w-[72px] px-2 py-1 text-xs text-center tabular-nums"
                     />
                     <span
                       className={`text-[11px] font-semibold px-2 py-0.5 rounded-full tabular-nums ${

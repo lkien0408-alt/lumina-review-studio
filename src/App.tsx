@@ -17,6 +17,7 @@ import {
   SlidersHorizontal,
   Users,
   LogIn,
+  ChevronDown,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CommunityProvider, useCommunity } from './context/CommunityContext';
@@ -103,6 +104,7 @@ function StudioShell() {
     {
       id: 'express',
       label: 'Tạo 1 Chạm',
+      shortLabel: '1 Chạm',
       icon: Zap,
       active: activeView === 'express',
       badge: null as string | null,
@@ -111,6 +113,7 @@ function StudioShell() {
     {
       id: 'pro',
       label: 'Biên Tập Pro',
+      shortLabel: 'Biên Tập',
       icon: SlidersHorizontal,
       active: isProStep,
       badge: null as string | null,
@@ -119,6 +122,7 @@ function StudioShell() {
     {
       id: 'autopilot',
       label: 'Săn Video Hot',
+      shortLabel: 'Săn Hot',
       icon: Radar,
       active: activeView === 'autopilot',
       badge: null as string | null,
@@ -127,6 +131,7 @@ function StudioShell() {
     {
       id: 'community',
       label: 'Cộng Đồng & Live',
+      shortLabel: 'Cộng Đồng',
       icon: Users,
       active: isCommunityView,
       badge:
@@ -145,15 +150,15 @@ function StudioShell() {
       <div className="lumina-aura" aria-hidden="true" />
 
       {/* Sleek Single Cinema Top Bar (Zero Clutter) */}
-      <header className="sticky top-0 z-40 apple-glass border-b border-[var(--border-hairline)]">
-        <div className="max-w-[1380px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
+      <header className="sticky top-0 z-40 apple-glass-bar border-b border-[var(--border-hairline)]">
+        <div className="max-w-[1380px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Clickable Brand Logo */}
           <button
             type="button"
             onClick={() => setActiveView('express')}
             className="text-left min-w-0 shrink-0 focus:outline-none"
           >
-            <BrandLogo subtitle={!isCommunityView ? activeProject?.title : 'Lumina Connect'} />
+            <BrandLogo subtitle={isCommunityView ? 'Lumina Connect' : 'AI Review Studio'} />
           </button>
 
           {/* Center (Desktop/Tablet md+): Clean 4-Pillar Pill Switcher */}
@@ -168,7 +173,7 @@ function StudioShell() {
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
-                  className={`relative px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+                  className={`relative px-2.5 xl:px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                     item.active
                       ? 'text-white'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -182,7 +187,8 @@ function StudioShell() {
                     />
                   )}
                   <Icon className="relative z-10 w-3.5 h-3.5 shrink-0" />
-                  <span className="relative z-10">{item.label}</span>
+                  <span className="relative z-10 hidden xl:inline">{item.label}</span>
+                  <span className="relative z-10 xl:hidden">{item.shortLabel}</span>
                   {item.badge && (
                     <span
                       className={`relative z-10 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold leading-none ${
@@ -212,7 +218,7 @@ function StudioShell() {
                   transition={SPRING_SNAPPY}
                   type="button"
                   onClick={() => setActiveView(activeLiveTask.targetView)}
-                  className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--accent-blue)] text-white text-xs font-semibold shadow-md max-w-[200px] lg:max-w-[240px]"
+                  className="hidden sm:flex items-center gap-1.5 px-2.5 h-9 rounded-full bg-[var(--accent-blue)] text-white text-xs font-semibold shadow-md max-w-[140px] lg:max-w-[165px] xl:max-w-[220px]"
                   title="Bấm để xem tác vụ đang chạy"
                 >
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -269,7 +275,7 @@ function StudioShell() {
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={() => openAuthModal('profile')}
-                className="apple-btn-secondary h-9 pl-1 pr-2.5 sm:pr-3 text-xs font-semibold flex items-center gap-2 max-w-[155px]"
+                className="apple-btn-secondary h-9 pl-1 pr-2.5 sm:pr-3 text-xs font-semibold flex items-center gap-2 max-w-[145px]"
                 title="Tài khoản & Hồ sơ cá nhân"
               >
                 {authUser.avatarUrl ? (
@@ -293,7 +299,7 @@ function StudioShell() {
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={() => openAuthModal('login')}
-                className="apple-btn-primary h-9 px-3 sm:px-3.5 text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                className="apple-btn-primary h-9 px-2.5 lg:px-3.5 text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap"
               >
                 <LogIn className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Đăng Nhập</span>
@@ -352,12 +358,12 @@ function StudioShell() {
                         type="button"
                         disabled={disabled}
                         onClick={() => setActiveView(st.id)}
-                        className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        className={`relative flex items-center gap-1.5 px-3 h-8 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors border ${
                           active
-                            ? 'text-white font-semibold'
+                            ? 'text-white font-semibold border-transparent'
                             : disabled
-                              ? 'opacity-40 text-[var(--text-tertiary)] cursor-not-allowed'
-                              : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-hairline)]'
+                              ? 'opacity-40 text-[var(--text-tertiary)] cursor-not-allowed bg-[var(--bg-surface)]/50 border-[var(--border-hairline)]'
+                              : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-hairline)]'
                         }`}
                       >
                         {active && (
@@ -383,20 +389,29 @@ function StudioShell() {
                 </div>
 
                 {projects.length > 0 && (
-                  <select
-                    value={activeProject?.id || ''}
-                    onChange={(e) => {
-                      if (e.target.value) selectProject(e.target.value);
-                    }}
-                    className="hidden lg:block apple-input px-3 py-1.5 text-xs font-medium max-w-[230px] truncate shrink-0"
-                    title="Chuyển nhanh dự án đang mở"
+                  <div
+                    className="relative hidden lg:flex items-center justify-between apple-input w-[220px] xl:w-[270px] h-8 px-3 gap-2 shrink-0 cursor-pointer"
+                    title={activeProject?.title || 'Chuyển nhanh dự án đang mở'}
                   >
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title}
-                      </option>
-                    ))}
-                  </select>
+                    <span className="text-xs font-medium truncate min-w-0">
+                      {activeProject?.title || 'Chọn dự án...'}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 text-[var(--text-tertiary)] shrink-0" />
+                    <select
+                      aria-label="Chuyển nhanh dự án đang mở"
+                      value={activeProject?.id || ''}
+                      onChange={(e) => {
+                        if (e.target.value) selectProject(e.target.value);
+                      }}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    >
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 )}
               </div>
             </motion.div>
@@ -464,7 +479,7 @@ function StudioShell() {
       </AnimatePresence>
 
       {/* Mobile Bottom Frosted Navigation Bar (< md) */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 apple-glass border-t border-[var(--border-hairline)] px-1.5 py-1.5 grid grid-cols-4 gap-1">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 apple-glass-bar border-t border-[var(--border-hairline)] px-1.5 py-1.5 grid grid-cols-4 gap-1">
         {[
           {
             id: 'nav-express',

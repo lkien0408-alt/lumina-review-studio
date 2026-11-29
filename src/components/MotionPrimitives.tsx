@@ -169,7 +169,9 @@ export function AnimatedSegmentedControl<T extends string>({
 
   return (
     <div
-      className={`grid ${colsClass} gap-1 p-1 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-hairline)] w-full min-w-0`}
+      className={`grid ${colsClass} gap-1 p-1 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-hairline)] w-full min-w-0 ${
+        size === 'sm' ? 'min-h-[38px]' : 'min-h-[44px]'
+      }`}
     >
       {options.map((opt) => {
         const active = opt.id === value;
@@ -180,7 +182,7 @@ export function AnimatedSegmentedControl<T extends string>({
             disabled={opt.disabled}
             whileTap={opt.disabled ? undefined : { scale: 0.97 }}
             onClick={() => onChange(opt.id)}
-            className={`relative rounded-xl ${
+            className={`relative rounded-xl h-full ${
               size === 'sm' ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-2 text-xs'
             } font-semibold transition-colors min-w-0 flex flex-col items-center justify-center text-center leading-snug ${
               opt.disabled
@@ -245,7 +247,7 @@ export function LiquidOptionChip({
       whileTap={disabled ? undefined : { scale: 0.95 }}
       transition={SPRING_SNAPPY}
       onClick={onClick}
-      className={`px-3.5 py-2 rounded-full text-xs font-medium border min-h-[38px] inline-flex items-center gap-1.5 transition-colors leading-snug ${
+      className={`px-3.5 py-2 rounded-full text-xs font-medium border min-h-[38px] min-w-0 inline-flex items-center gap-1.5 transition-colors leading-snug ${
         active
           ? activeStyle
           : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
@@ -264,7 +266,7 @@ export function LiquidOptionChip({
           </motion.span>
         )}
       </AnimatePresence>
-      <span className="flex items-center gap-1.5 flex-wrap text-left">{children}</span>
+      <span className="flex items-center gap-1.5 flex-wrap text-left min-w-0">{children}</span>
     </motion.button>
   );
 }
@@ -287,10 +289,13 @@ export function VisualLanguagePicker({
     expanded || selectedIsSecondary
       ? LANGUAGE_OPTIONS
       : LANGUAGE_OPTIONS.filter((l) => primaryCodes.includes(l.code));
+  const pillSizeClass = compact
+    ? 'px-2.5 py-1.5 text-[11px] min-h-[32px]'
+    : 'px-2.5 sm:px-3 py-1.5 text-[11.5px] min-h-[34px]';
 
   return (
     <div className="space-y-2 w-full min-w-0">
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-1.5 items-center">
         {visibleItems.map((lang) => {
           const active = lang.code === value;
           return (
@@ -301,9 +306,7 @@ export function VisualLanguagePicker({
               whileTap={{ scale: 0.95 }}
               transition={SPRING_SNAPPY}
               onClick={() => onChange(lang.code)}
-              className={`relative px-3 ${
-                compact ? 'py-1.5 text-[11px]' : 'py-2 text-xs'
-              } rounded-full font-medium border inline-flex items-center gap-1.5 transition-colors leading-snug ${
+              className={`relative ${pillSizeClass} rounded-full font-medium border inline-flex items-center gap-1.5 transition-colors leading-snug whitespace-nowrap ${
                 active
                   ? 'bg-[var(--accent-blue)] text-white border-transparent shadow-sm'
                   : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
@@ -315,15 +318,17 @@ export function VisualLanguagePicker({
           );
         })}
 
-        {!expanded && !selectedIsSecondary && (
+        {!selectedIsSecondary && (
           <motion.button
             type="button"
             whileTap={{ scale: 0.96 }}
-            onClick={() => setExpanded(true)}
-            className="px-3 py-1.5 rounded-full text-[11px] font-semibold text-[var(--accent-blue)] bg-[var(--accent-blue-soft)] hover:brightness-95 inline-flex items-center gap-1 transition-all"
+            onClick={() => setExpanded((e) => !e)}
+            className={`${pillSizeClass} rounded-full font-semibold border border-[var(--accent-blue)]/25 text-[var(--accent-blue)] bg-[var(--accent-blue-soft)] hover:brightness-95 inline-flex items-center gap-1 transition-all leading-snug whitespace-nowrap`}
           >
-            <span>+5 ngôn ngữ khác</span>
-            <ChevronDown className="w-3.5 h-3.5" />
+            <span>{expanded ? 'Thu gọn' : '+5 ngôn ngữ'}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`}
+            />
           </motion.button>
         )}
       </div>

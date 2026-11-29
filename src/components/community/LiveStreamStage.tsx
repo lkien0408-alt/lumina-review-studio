@@ -253,8 +253,8 @@ export function LiveStreamStage() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-                {/* Left: Live Source Preview Monitor */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                {/* Left: Live Source Preview Monitor + Device Selectors */}
                 <div className="md:col-span-6 space-y-2.5">
                   <div className="relative aspect-video rounded-2xl overflow-hidden bg-slate-950 border border-[var(--border-hairline)] flex items-center justify-center">
                     {previewStream ? (
@@ -284,13 +284,51 @@ export function LiveStreamStage() {
                     type="button"
                     disabled={testingPreview}
                     onClick={() => handleTestSource()}
-                    className="apple-btn-secondary w-full py-2 text-xs font-semibold flex items-center justify-center gap-1.5"
+                    className="apple-btn-secondary w-full h-9 text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>
                       {previewStream ? 'Đổi / Kiểm Tra Lại Nguồn' : `Kiểm Tra ${SOURCE_MODES.find((s) => s.id === sourceMode)?.label}`}
                     </span>
                   </button>
+
+                  {(sourceMode === 'camera' || sourceMode === 'screen_cam') && cameras.length > 0 && (
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Chọn Camera
+                      </label>
+                      <select
+                        value={selectedCamId}
+                        onChange={(e) => setSelectedCamId(e.target.value)}
+                        className="apple-input w-full h-9 px-2.5 text-[11px]"
+                      >
+                        {cameras.map((c, idx) => (
+                          <option key={c.deviceId || idx} value={c.deviceId}>
+                            {c.label || `Camera ${idx + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {sourceMode !== 'demo' && mics.length > 0 && (
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Chọn Microphone
+                      </label>
+                      <select
+                        value={selectedMicId}
+                        onChange={(e) => setSelectedMicId(e.target.value)}
+                        className="apple-input w-full h-9 px-2.5 text-[11px]"
+                      >
+                        {mics.map((m, idx) => (
+                          <option key={m.deviceId || idx} value={m.deviceId}>
+                            {m.label || `Microphone ${idx + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   {liveError && (
                     <div className="p-3 rounded-xl bg-[var(--accent-red-soft)] border border-[var(--accent-red)]/30 space-y-2">
@@ -318,7 +356,7 @@ export function LiveStreamStage() {
                   )}
                 </div>
 
-                {/* Right: Title, Topic & Device Settings */}
+                {/* Right: Title, Topic & Video Source Mode */}
                 <div className="md:col-span-6 space-y-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
@@ -329,7 +367,7 @@ export function LiveStreamStage() {
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
                       placeholder="VD: Chấm điểm YPP & sửa kịch bản trực tiếp..."
-                      className="apple-input w-full px-3 py-2 text-xs"
+                      className="apple-input w-full h-9 px-3 text-xs"
                     />
                   </div>
 
@@ -340,7 +378,7 @@ export function LiveStreamStage() {
                     <select
                       value={topic}
                       onChange={(e) => setTopic(e.target.value as CommunityPostTopic)}
-                      className="apple-input w-full px-3 py-2 text-xs font-medium"
+                      className="apple-input w-full h-9 px-3 text-xs font-medium"
                     >
                       {COMMUNITY_TOPICS.filter((t) => t.id !== 'all').map((t) => (
                         <option key={t.id} value={t.id}>
@@ -354,7 +392,7 @@ export function LiveStreamStage() {
                     <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
                       Nguồn phát Video
                     </label>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-2 gap-2">
                       {SOURCE_MODES.map((opt) => {
                         const Icon = opt.icon;
                         const active = sourceMode === opt.id;
@@ -366,7 +404,7 @@ export function LiveStreamStage() {
                               setSourceMode(opt.id);
                               setLiveError(null);
                             }}
-                            className={`p-2 rounded-xl border text-left transition-colors flex items-center gap-2 ${
+                            className={`p-2.5 rounded-xl border text-left transition-colors flex items-center gap-2 min-h-[52px] ${
                               active
                                 ? 'border-[#EF4444] bg-[#EF4444]/10 text-[#EF4444]'
                                 : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
@@ -375,7 +413,7 @@ export function LiveStreamStage() {
                             <Icon className="w-4 h-4 shrink-0" />
                             <div className="min-w-0">
                               <div className="text-[11px] font-bold leading-tight">{opt.label}</div>
-                              <div className="text-[9.5px] opacity-80 truncate">{opt.desc}</div>
+                              <div className="text-[9.5px] opacity-80 truncate mt-0.5">{opt.desc}</div>
                             </div>
                           </button>
                         );
@@ -383,50 +421,16 @@ export function LiveStreamStage() {
                     </div>
                   </div>
 
-                  {(sourceMode === 'camera' || sourceMode === 'screen_cam') && cameras.length > 0 && (
-                    <div>
-                      <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)] mb-1">
-                        Chọn Camera
-                      </label>
-                      <select
-                        value={selectedCamId}
-                        onChange={(e) => setSelectedCamId(e.target.value)}
-                        className="apple-input w-full px-2.5 py-1.5 text-[11px]"
-                      >
-                        {cameras.map((c, idx) => (
-                          <option key={c.deviceId || idx} value={c.deviceId}>
-                            {c.label || `Camera ${idx + 1}`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {sourceMode !== 'demo' && mics.length > 0 && (
-                    <div>
-                      <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)] mb-1">
-                        Chọn Microphone
-                      </label>
-                      <select
-                        value={selectedMicId}
-                        onChange={(e) => setSelectedMicId(e.target.value)}
-                        className="apple-input w-full px-2.5 py-1.5 text-[11px]"
-                      >
-                        {mics.map((m, idx) => (
-                          <option key={m.deviceId || idx} value={m.deviceId}>
-                            {m.label || `Microphone ${idx + 1}`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
+                  <div className="apple-inset p-3 text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                    Bạn có thể chuyển đổi linh hoạt giữa Camera, Chia sẻ Màn hình, Màn + Cam PiP hoặc Demo Studio ngay cả khi đang phát Live.
+                  </div>
                 </div>
               </div>
 
               <button
                 type="button"
                 onClick={handleStartLive}
-                className="w-full py-3 rounded-full bg-gradient-to-r from-[#EF4444] to-[#EC4899] text-white text-xs font-bold shadow-lg flex items-center justify-center gap-2"
+                className="w-full h-11 rounded-full bg-gradient-to-r from-[#EF4444] to-[#EC4899] text-white text-xs font-bold shadow-lg flex items-center justify-center gap-2"
               >
                 <Radio className="w-4 h-4" />
                 <span>Lên Sóng Trực Tiếp Ngay</span>

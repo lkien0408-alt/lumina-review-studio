@@ -394,76 +394,214 @@ async function renderFinalVideoInternal(project: Project): Promise<{
 
   const ffmpeg = getFfmpegPath();
   const filterSteps: string[] = [];
-  const vConcatInputs: string[] = [];
-  const aConcatInputs: string[] = [];
 
   const includeOrigAudio =
     project.mediaInfo.hasAudio && (project.mixConfig.originalAudioVolume ?? 0) > 0.01;
+  const origVol = project.mixConfig.originalAudioVolume ?? 0;
 
   const bright = project.proRender?.brightness ?? 0;
   const contrast = project.proRender?.contrast ?? 1.04;
   const sat = project.proRender?.saturation ?? 1.06;
   const vignetteStr = project.proRender?.vignette ? ',vignette=PI/5' : '';
 
-  // Inputs: 0..timelineScenes.length-1 = per-scene video streams (zero cloned freeze frames!),
-  // timelineScenes.length = voiceover, optional bgm, meme stickers & SFX
   const ffmpegInputs: string[] = [];
   let nextInputIdx = 0;
+  let origAudioReady = false;
 
-  timelineScenes.forEach((scene, idx) => {
-    const targetDur = Math.max(0.8, scene.renderEnd - scene.renderStart);
-    const clipStart = Math.max(0, Math.min(safeSrcDur - 0.8, scene.clipStart));
-    const mirrorFilter = project.visualConfig.subtleMirror ? ',hflip' : '';
-    const sceneInIdx = nextInputIdx++;
+  const useCloudFastContinuous =
+    IS_CONSTRAINED_CLOUD && (timelineScenes.length <= 1 || safeSrcDur <= totalVoiceDur * 1.45);
 
-    if (safeSrcDur >= targetDur + 0.15) {
-      const seekStart = Math.max(0, Math.min(safeSrcDur - targetDur - 0.05, clipStart));
-      ffmpegInputs.push(
-        '-ss',
-        seekStart.toFixed(3),
-        '-t',
-        (targetDur + 0.35).toFixed(3),
-        '-i',
-        project.sourcePath,
-      );
-    } else {
-      // Loop source cleanly when voiceover exceeds source length instead of freezing static last frame
-      ffmpegInputs.push('-stream_loop', '-1', '-i', project.sourcePath);
-    }
-
-    let sceneVisualChain =
-      `[${sceneInIdx}:v]fps=${fps},trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,setsar=1${mirrorFilter}`;
-
-    if (project.visualConfig.editorialFrame) {
-      const fgW = Math.round(((isVertical ? 980 : 1620) * scaleRatio) / 2) * 2;
-      const fgH = Math.round(((isVertical ? 1320 : 820) * scaleRatio) / 2) * 2;
-      const fgYOffset = Math.round((isVertical ? -35 : -10) * scaleRatio);
-      const blurW = Math.max(160, Math.round(W / 4 / 2) * 2);
-      const blurH = Math.max(160, Math.round(H / 4 / 2) * 2);
-      sceneVisualChain +=
-        `,split=2[bg_raw_${idx}][fg_raw_${idx}];` +
-        `[bg_raw_${idx}]scale=${blurW}:${blurH}:force_original_aspect_ratio=increase,crop=${blurW}:${blurH},boxblur=8:1,scale=${W}:${H}:flags=fast_bilinear,eq=brightness=-0.16:saturation=1.15[bg_${idx}];` +
-        `[fg_raw_${idx}]scale=${fgW}:${fgH}:force_original_aspect_ratio=decrease,eq=brightness=${bright.toFixed(2)}:contrast=${contrast.toFixed(2)}:saturation=${sat.toFixed(2)}${vignetteStr}[fg_${idx}];` +
-        `[bg_${idx}][fg_${idx}]overlay=(W-w)/2:(H-h)/2+(${fgYOffset})[v_${idx}]`;
-    } else {
-      sceneVisualChain +=
-        `,scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,eq=brightness=${bright.toFixed(2)}:contrast=${contrast.toFixed(2)}:saturation=${sat.toFixed(2)}${vignetteStr}[v_${idx}]`;
-    }
-
-    filterSteps.push(sceneVisualChain);
-    vConcatInputs.push(`[v_${idx}]`);
-
+  if (useCloudFastContinuous) {
+    // Low-RAM Cloud Fast Path: 1 single decoder looping smoothly across totalVoiceDur (0 freeze frames, minimal RAM)
+    const vidIn = nextInputIdx++;
+    ffmpegInputs.push('-stream_loop', '-1', '-i', project.sourcePath);
+    filterSteps.push(
+      `[${vidIn}:v]fps=${fps},trim=duration=${totalVoiceDur.toFixed(3)},setpts=PTS-STARTPTS,setsar=1[v_cat]`,
+    );
     if (includeOrigAudio) {
       filterSteps.push(
-        `[${sceneInIdx}:a]atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS,apad=pad_dur=${targetDur.toFixed(3)},atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS[oa_${idx}]`,
+        `[${vidIn}:a]atrim=duration=${totalVoiceDur.toFixed(3)},asetpts=PTS-STARTPTS,apad=pad_dur=${totalVoiceDur.toFixed(3)},atrim=duration=${totalVoiceDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${origVol.toFixed(3)}[orig_a]`,
       );
-      aConcatInputs.push(`[oa_${idx}]`);
+      origAudioReady = true;
     }
-  });
+  } else if (IS_CONSTRAINED_CLOUD) {
+    // Low-RAM Cloud Multi-Scene Long-Source Path: extract each scene sequentially with 1 decoder -> lossless concat -> single compositing pass
+    const segPaths: string[] = [];
+    const needPrescale =
+      (project.mediaInfo.width || 0) > W || (project.mediaInfo.height || 0) > H;
+    const prescaleVf = needPrescale
+      ? `,scale=${W}:${H}:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2`
+      : '';
 
-  filterSteps.push(
-    `${vConcatInputs.join('')}concat=n=${timelineScenes.length}:v=1:a=0,fps=${fps},setpts=PTS-STARTPTS[v_cat]`,
-  );
+    for (let idx = 0; idx < timelineScenes.length; idx++) {
+      const scene = timelineScenes[idx];
+      const targetDur = Math.max(0.8, scene.renderEnd - scene.renderStart);
+      const clipStart = Math.max(0, Math.min(safeSrcDur - 0.8, scene.clipStart));
+      const segPath = path.join(workDir, `seg_${idx}.mp4`);
+
+      setRenderStatus({
+        projectId: project.id,
+        status: 'rendering',
+        progress: Math.round(8 + ((idx + 1) / (timelineScenes.length + 1)) * 18),
+        message: `Đang tách cảnh ${idx + 1}/${timelineScenes.length} (chế độ tiết kiệm RAM)...`,
+      });
+
+      const segArgs: string[] = ['-y'];
+      if (safeSrcDur >= targetDur + 0.15) {
+        const seekStart = Math.max(0, Math.min(safeSrcDur - targetDur - 0.05, clipStart));
+        segArgs.push('-ss', seekStart.toFixed(3), '-t', (targetDur + 0.35).toFixed(3), '-i', project.sourcePath);
+      } else {
+        segArgs.push('-stream_loop', '-1', '-i', project.sourcePath);
+      }
+
+      segArgs.push(
+        '-vf',
+        `fps=${fps}${prescaleVf},trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,setsar=1`,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '21',
+        '-threads',
+        '1',
+        '-g',
+        String(fps),
+        '-bf',
+        '0',
+        '-pix_fmt',
+        'yuv420p',
+      );
+
+      if (includeOrigAudio) {
+        segArgs.push(
+          '-af',
+          `atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS,apad=pad_dur=${targetDur.toFixed(3)},atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS`,
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+        );
+      } else {
+        segArgs.push('-an');
+      }
+
+      segArgs.push(segPath);
+      const segRes = await execProcess(ffmpeg, segArgs, { cwd: workDir });
+      if (segRes.code !== 0) {
+        throw new Error(`FFmpeg tách cảnh ${idx + 1} lỗi: ${segRes.stderr.slice(-500)}`);
+      }
+      segPaths.push(segPath);
+    }
+
+    const concatListPath = path.join(workDir, 'concat_list.txt');
+    const stitchedPath = path.join(workDir, 'stitched.mp4');
+    fs.writeFileSync(
+      concatListPath,
+      segPaths.map((p) => `file '${path.basename(p).replace(/'/g, "'\\''")}'`).join('\n'),
+      'utf8',
+    );
+    const concatRes = await execProcess(
+      ffmpeg,
+      ['-y', '-f', 'concat', '-safe', '0', '-i', 'concat_list.txt', '-c', 'copy', stitchedPath],
+      { cwd: workDir },
+    );
+    for (const p of segPaths) {
+      try {
+        fs.unlinkSync(p);
+      } catch {
+        // ignore
+      }
+    }
+    if (concatRes.code !== 0) {
+      throw new Error(`FFmpeg ghép cảnh lỗi: ${concatRes.stderr.slice(-500)}`);
+    }
+
+    const stitchedIdx = nextInputIdx++;
+    ffmpegInputs.push('-i', stitchedPath);
+    filterSteps.push(`[${stitchedIdx}:v]fps=${fps},setpts=PTS-STARTPTS,setsar=1[v_cat]`);
+    if (includeOrigAudio) {
+      filterSteps.push(`[${stitchedIdx}:a]asetpts=PTS-STARTPTS,volume=${origVol.toFixed(3)}[orig_a]`);
+      origAudioReady = true;
+    }
+  } else {
+    // Desktop Path: parallel per-scene seek inputs -> normalize -> single concat -> shared visual pipeline
+    const vConcatInputs: string[] = [];
+    const aConcatInputs: string[] = [];
+
+    timelineScenes.forEach((scene, idx) => {
+      const targetDur = Math.max(0.8, scene.renderEnd - scene.renderStart);
+      const clipStart = Math.max(0, Math.min(safeSrcDur - 0.8, scene.clipStart));
+      const sceneInIdx = nextInputIdx++;
+
+      if (safeSrcDur >= targetDur + 0.15) {
+        const seekStart = Math.max(0, Math.min(safeSrcDur - targetDur - 0.05, clipStart));
+        ffmpegInputs.push(
+          '-ss',
+          seekStart.toFixed(3),
+          '-t',
+          (targetDur + 0.35).toFixed(3),
+          '-i',
+          project.sourcePath,
+        );
+      } else {
+        ffmpegInputs.push('-stream_loop', '-1', '-i', project.sourcePath);
+      }
+
+      filterSteps.push(
+        `[${sceneInIdx}:v]fps=${fps},trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,setsar=1[v_${idx}]`,
+      );
+      vConcatInputs.push(`[v_${idx}]`);
+
+      if (includeOrigAudio) {
+        filterSteps.push(
+          `[${sceneInIdx}:a]atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS,apad=pad_dur=${targetDur.toFixed(3)},atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS[oa_${idx}]`,
+        );
+        aConcatInputs.push(`[oa_${idx}]`);
+      }
+    });
+
+    filterSteps.push(
+      `${vConcatInputs.join('')}concat=n=${timelineScenes.length}:v=1:a=0,fps=${fps},setpts=PTS-STARTPTS[v_cat]`,
+    );
+
+    if (includeOrigAudio && aConcatInputs.length > 0) {
+      filterSteps.push(
+        `${aConcatInputs.join('')}concat=n=${timelineScenes.length}:v=0:a=1,volume=${origVol.toFixed(3)}[orig_a]`,
+      );
+      origAudioReady = true;
+    }
+  }
+
+  let currentVideoLabel = 'v_cat';
+  if (project.visualConfig.subtleMirror) {
+    filterSteps.push(`[${currentVideoLabel}]hflip[v_mirrored]`);
+    currentVideoLabel = 'v_mirrored';
+  }
+
+  // Apply Editorial Frame, Color Grading & Vignette ONCE on the stitched stream
+  if (project.visualConfig.editorialFrame) {
+    const fgW = Math.round(((isVertical ? 980 : 1620) * scaleRatio) / 2) * 2;
+    const fgH = Math.round(((isVertical ? 1320 : 820) * scaleRatio) / 2) * 2;
+    const fgYOffset = Math.round((isVertical ? -35 : -10) * scaleRatio);
+    const blurW = Math.max(160, Math.round(W / 4 / 2) * 2);
+    const blurH = Math.max(160, Math.round(H / 4 / 2) * 2);
+    filterSteps.push(
+      `[${currentVideoLabel}]split=2[bg_raw][fg_raw];` +
+        `[bg_raw]scale=${blurW}:${blurH}:force_original_aspect_ratio=increase,crop=${blurW}:${blurH},boxblur=${IS_CONSTRAINED_CLOUD ? '6:1' : '8:1'},scale=${W}:${H}:flags=fast_bilinear,eq=brightness=-0.16:saturation=1.15[bg_vid];` +
+        `[fg_raw]scale=${fgW}:${fgH}:force_original_aspect_ratio=decrease,eq=brightness=${bright.toFixed(2)}:contrast=${contrast.toFixed(2)}:saturation=${sat.toFixed(2)}${vignetteStr}[fg_vid];` +
+        `[bg_vid][fg_vid]overlay=(W-w)/2:(H-h)/2+(${fgYOffset})[v_styled]`,
+    );
+  } else {
+    filterSteps.push(
+      `[${currentVideoLabel}]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,eq=brightness=${bright.toFixed(2)}:contrast=${contrast.toFixed(2)}:saturation=${sat.toFixed(2)}${vignetteStr}[v_styled]`,
+    );
+  }
+  currentVideoLabel = 'v_styled';
 
   const hasAnyMemeText = timelineScenes.some((s) => Boolean(s.memeText?.trim()));
   const useAss =
@@ -472,7 +610,6 @@ async function renderFinalVideoInternal(project: Project): Promise<{
     project.visualConfig.showSceneHeadline ||
     hasAnyMemeText;
 
-  let currentVideoLabel = 'v_cat';
   if (useAss) {
     filterSteps.push(`[${currentVideoLabel}]ass=overlays.ass[v_ass]`);
     currentVideoLabel = 'v_ass';
@@ -560,11 +697,7 @@ async function renderFinalVideoInternal(project: Project): Promise<{
     }
   }
 
-  if (includeOrigAudio && aConcatInputs.length > 0) {
-    const origVol = project.mixConfig.originalAudioVolume ?? 0;
-    filterSteps.push(
-      `${aConcatInputs.join('')}concat=n=${timelineScenes.length}:v=0:a=1,volume=${origVol.toFixed(3)}[orig_a]`,
-    );
+  if (origAudioReady) {
     mixInputs.push('[orig_a]');
   }
 

@@ -6,9 +6,7 @@ import {
   Lightbulb,
   Loader2,
   Paperclip,
-  Radio,
   Sparkles,
-  Users,
   X,
 } from 'lucide-react';
 import { communityApi } from '../../lib/communityApi';
@@ -21,12 +19,8 @@ import {
 } from '../../types';
 import { LiquidOptionChip, SPRING_SNAPPY } from '../MotionPrimitives';
 
-export function PostComposer({
-  onOpenGroupCreator,
-}: {
-  onOpenGroupCreator: () => void;
-}) {
-  const { profile, createPost, setLiveLauncherOpen } = useCommunity();
+export function PostComposer() {
+  const { profile, createPost } = useCommunity();
   const { activeProject, compliance, notify } = useStudio();
 
   const [topic, setTopic] = useState<CommunityPostTopic>('showcase');
@@ -135,12 +129,20 @@ export function PostComposer({
     <div className="apple-card p-4 sm:p-5 space-y-3.5">
       {/* Facebook-style Composer Header */}
       <div className="flex items-start gap-3">
-        <div
-          className="w-10 h-10 rounded-full flex items-center justify-center text-lg shrink-0 shadow-sm text-white select-none"
-          style={{ backgroundColor: profile.avatarColor }}
-        >
-          {profile.avatarEmoji}
-        </div>
+        {profile.avatarUrl ? (
+          <img
+            src={profile.avatarUrl}
+            alt={profile.displayName}
+            className="w-10 h-10 rounded-full object-cover shrink-0 shadow-sm"
+          />
+        ) : (
+          <div
+            className="w-10 h-10 rounded-full flex items-center justify-center text-lg shrink-0 shadow-sm text-white select-none"
+            style={{ backgroundColor: profile.avatarColor }}
+          >
+            {profile.avatarEmoji}
+          </div>
+        )}
         <div className="flex-1 min-w-0 space-y-2.5">
           <textarea
             rows={3}
@@ -157,7 +159,7 @@ export function PostComposer({
                 key={t.id}
                 active={topic === t.id}
                 onClick={() => setTopic(t.id)}
-                className="!px-2.5 !py-1 !text-[11px]"
+                className="!min-h-[30px] !px-2.5 !py-1 !text-[11px]"
               >
                 <span>{t.emoji}</span>
                 <span>{t.shortLabel}</span>
@@ -245,36 +247,18 @@ export function PostComposer({
       )}
 
       {/* Facebook Action Strip */}
-      <div className="pt-2.5 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setLiveLauncherOpen(true)}
-            className="apple-btn-secondary px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5 text-[#EF4444] font-semibold"
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span>Phát Live</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenGroupCreator}
-            className="apple-btn-secondary px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5 text-[var(--accent-blue)] font-semibold"
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Mở Phòng Call</span>
-          </button>
-
+      <div className="pt-2.5 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 min-w-0">
           <button
             type="button"
             disabled={uploading}
             onClick={() => fileRef.current?.click()}
-            className="apple-btn-secondary px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5"
+            className="apple-btn-secondary h-8 px-2.5 text-[11.5px] flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
             {uploading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             ) : (
-              <ImageIcon className="w-3.5 h-3.5 text-[var(--accent-green)]" />
+              <ImageIcon className="w-3.5 h-3.5 text-[var(--accent-green)] shrink-0" />
             )}
             <span>Ảnh / Clip</span>
           </button>
@@ -293,19 +277,19 @@ export function PostComposer({
           <button
             type="button"
             onClick={handleAttachCurrentProject}
-            className="apple-btn-secondary px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5"
+            className="apple-btn-secondary h-8 px-2.5 text-[11.5px] flex items-center justify-center gap-1.5 whitespace-nowrap"
             title="Gắn dự án Studio đang mở để mọi người học hỏi & áp cấu hình"
           >
-            <Paperclip className="w-3.5 h-3.5 text-[var(--accent-blue)]" />
+            <Paperclip className="w-3.5 h-3.5 text-[var(--accent-blue)] shrink-0" />
             <span>Kèm Dự Án</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowFormulaBox((v) => !v)}
-            className="apple-btn-secondary px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5"
+            className="apple-btn-secondary h-8 px-2.5 text-[11.5px] flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
-            <Lightbulb className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
+            <Lightbulb className="w-3.5 h-3.5 text-[var(--accent-amber)] shrink-0" />
             <span>Công thức</span>
           </button>
 
@@ -313,12 +297,12 @@ export function PostComposer({
             type="button"
             disabled={draftingAi}
             onClick={handleAiDraft}
-            className="apple-btn-secondary px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5"
+            className="apple-btn-secondary h-8 px-2.5 text-[11.5px] flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
             {draftingAi ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             ) : (
-              <Sparkles className="w-3.5 h-3.5 text-[#5856D6]" />
+              <Sparkles className="w-3.5 h-3.5 text-[#5856D6] shrink-0" />
             )}
             <span>AI Gợi ý</span>
           </button>
@@ -330,7 +314,7 @@ export function PostComposer({
           transition={SPRING_SNAPPY}
           disabled={submitting || !content.trim()}
           onClick={handleSubmit}
-          className="apple-btn-primary px-5 py-2 text-xs shrink-0"
+          className="apple-btn-primary w-full sm:w-auto px-5 h-9 text-xs shrink-0 whitespace-nowrap flex items-center justify-center"
         >
           {submitting ? 'Đang đăng...' : 'Đăng Bài'}
         </motion.button>
