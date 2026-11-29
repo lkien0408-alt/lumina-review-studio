@@ -39,7 +39,8 @@ export type ActiveView =
   | 'script'
   | 'voice'
   | 'render'
-  | 'publish';
+  | 'publish'
+  | 'community';
 
 const VIEW_ORDER: Record<ActiveView, number> = {
   express: 0,
@@ -49,6 +50,7 @@ const VIEW_ORDER: Record<ActiveView, number> = {
   voice: 4,
   render: 5,
   publish: 6,
+  community: 7,
 };
 
 export interface PreviewModalData {
@@ -208,10 +210,14 @@ interface StudioContextValue {
 const StudioContext = createContext<StudioContextValue | null>(null);
 
 export function StudioProvider({ children }: { children: ReactNode }) {
+  const initialView: ActiveView =
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/community')
+      ? 'community'
+      : 'express';
   const [darkMode, setDarkMode] = useState(false);
-  const [activeView, setActiveViewState] = useState<ActiveView>('express');
+  const [activeView, setActiveViewState] = useState<ActiveView>(initialView);
   const [viewDirection, setViewDirection] = useState<1 | -1>(1);
-  const activeViewRef = useRef<ActiveView>('express');
+  const activeViewRef = useRef<ActiveView>(initialView);
 
   const setActiveView = useCallback((next: ActiveView) => {
     const prev = activeViewRef.current;
@@ -219,6 +225,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setViewDirection(VIEW_ORDER[next] >= VIEW_ORDER[prev] ? 1 : -1);
       activeViewRef.current = next;
       setActiveViewState(next);
+      if (typeof window !== 'undefined' && window.history?.replaceState) {
+        const targetPath = next === 'community' ? '/community' : '/';
+        if (window.location.pathname !== targetPath) {
+          window.history.replaceState(null, '', targetPath);
+        }
+      }
     }
   }, []);
 

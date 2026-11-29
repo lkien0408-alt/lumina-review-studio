@@ -1,14 +1,19 @@
 import 'dotenv/config';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { createApiRouter } from './routes/api.js';
+import { createCommunityRouter } from './routes/communityRoutes.js';
 import { startAutoPilotScheduler } from './services/autopilotService.js';
+import { attachCommunityWebSocket } from './services/communityRealtime.js';
+import { ensureCommunityDirectories } from './services/communityStore.js';
 import { startPublishScheduler } from './services/schedulerService.js';
 import { DATA_DIR, ensureDirectories, ROOT_DIR } from './store.js';
 
 ensureDirectories();
+ensureCommunityDirectories();
 
 const app = express();
 const PORT = Number(process.env.PORT || 4310);
@@ -29,6 +34,7 @@ app.use(
   }),
 );
 
+app.use('/api/community', createCommunityRouter());
 app.use('/api', createApiRouter());
 
 // Serve built React frontend if available
@@ -58,6 +64,9 @@ app.use(
 startPublishScheduler();
 startAutoPilotScheduler();
 
-app.listen(PORT, '0.0.0.0', () => {
+const httpServer = http.createServer(app);
+attachCommunityWebSocket(httpServer);
+
+httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Lumina Studio API listening on http://localhost:${PORT}`);
 });

@@ -15,6 +15,11 @@ export default defineConfig({
         target: 'http://localhost:4310',
         changeOrigin: true,
       },
+      '/ws': {
+        target: 'http://localhost:4310',
+        ws: true,
+        changeOrigin: true,
+      },
     },
   },
 });

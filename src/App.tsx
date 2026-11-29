@@ -15,7 +15,9 @@ import {
   Check,
   Loader2,
   SlidersHorizontal,
+  Users,
 } from 'lucide-react';
+import { CommunityProvider, useCommunity } from './context/CommunityContext';
 import { StudioProvider, useStudio, type ActiveView } from './context/StudioContext';
 import { BrandLogo } from './components/BrandLogo';
 import { ExpressStudio } from './components/ExpressStudio';
@@ -29,6 +31,11 @@ import { CompliancePanel } from './components/CompliancePanel';
 import { SettingsModal } from './components/SettingsModal';
 import { VideoPreviewModal } from './components/VideoPreviewModal';
 import { GeminiQuickBar } from './components/GeminiQuickBar';
+import { CommunityHub } from './components/community/CommunityHub';
+import { CallOverlay } from './components/community/CallOverlay';
+import { LiveStreamStage } from './components/community/LiveStreamStage';
+import { GroupRoomStage } from './components/community/GroupRoomStage';
+import { MessengerDock } from './components/community/MessengerDock';
 import {
   EASE_APPLE,
   FluidPageStage,
@@ -37,7 +44,7 @@ import {
 } from './components/MotionPrimitives';
 
 const PRO_STEPS: Array<{
-  id: Exclude<ActiveView, 'express' | 'autopilot'>;
+  id: Exclude<ActiveView, 'express' | 'autopilot' | 'community'>;
   label: string;
   shortLabel: string;
   icon: typeof DownloadCloud;
@@ -57,6 +64,7 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   voice: 'Bước 3 • Phòng Thu Đa Ngôn Ngữ',
   render: 'Bước 4 • Dựng Phụ Đề & Render MP4',
   publish: 'Bước 5 • SEO Viral & Đăng Tự Động',
+  community: 'Lumina Connect • Cộng Đồng, Call & Livestream',
 };
 
 function StudioShell() {
@@ -77,8 +85,10 @@ function StudioShell() {
     setSettingsOpen,
     toast,
   } = useStudio();
+  const { liveStreams, onlineUsers } = useCommunity();
 
   const isProStep = ['import', 'script', 'voice', 'render', 'publish'].includes(activeView);
+  const isCommunityView = activeView === 'community';
   const yppScore = compliance?.score ?? 0;
   const yppBadgeColor =
     yppScore >= 85
@@ -114,8 +124,14 @@ function StudioShell() {
               Bắt Đầu Nhanh
             </div>
             {[
-              { id: 'express' as ActiveView, label: 'Tạo Video 1 Chạm', icon: Zap },
-              { id: 'autopilot' as ActiveView, label: 'Săn Video Hot', icon: Radar },
+              { id: 'express' as ActiveView, label: 'Tạo Video 1 Chạm', icon: Zap, badge: null as string | null },
+              { id: 'autopilot' as ActiveView, label: 'Săn Video Hot', icon: Radar, badge: null as string | null },
+              {
+                id: 'community' as ActiveView,
+                label: 'Cộng Đồng & Live',
+                icon: Users,
+                badge: liveStreams.length > 0 ? 'LIVE' : onlineUsers.length > 0 ? String(onlineUsers.length) : null,
+              },
             ].map((item) => {
               const Icon = item.icon;
               const active = activeView === item.id;
@@ -127,7 +143,7 @@ function StudioShell() {
                   whileTap={{ scale: 0.98 }}
                   transition={SPRING_SNAPPY}
                   onClick={() => setActiveView(item.id)}
-                  className={`relative w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
+                  className={`relative w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
                     active
                       ? 'text-white'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
@@ -140,8 +156,23 @@ function StudioShell() {
                       className="absolute inset-0 rounded-xl bg-gradient-to-r from-[#0071E3] to-[#4F46E5] shadow-sm"
                     />
                   )}
-                  <Icon className="relative z-10 w-4 h-4 shrink-0" />
-                  <span className="relative z-10 truncate">{item.label}</span>
+                  <span className="relative z-10 flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge && (
+                    <span
+                      className={`relative z-10 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold shrink-0 ${
+                        item.badge === 'LIVE'
+                          ? 'bg-[#EF4444] text-white'
+                          : active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </motion.button>
               );
             })}
@@ -411,11 +442,12 @@ function StudioShell() {
 
         {/* Main Responsive Split Grid */}
         <main className="relative z-10 flex-1 max-w-[1320px] w-full mx-auto px-3 sm:px-6 pt-4 pb-24 lg:pb-10 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          <section className="xl:col-span-8 min-w-0">
-            <GeminiQuickBar />
+          <section className={isCommunityView ? 'xl:col-span-12 min-w-0' : 'xl:col-span-8 min-w-0'}>
+            {!isCommunityView && <GeminiQuickBar />}
             <FluidPageStage viewKey={activeView} direction={viewDirection}>
               {activeView === 'express' && <ExpressStudio />}
               {activeView === 'autopilot' && <AutoPilotView />}
+              {activeView === 'community' && <CommunityHub />}
               {activeView === 'import' && <ImportStep />}
               {activeView === 'script' && <ScriptStep />}
               {activeView === 'voice' && <VoiceStep />}
@@ -425,9 +457,11 @@ function StudioShell() {
           </section>
 
           {/* Desktop XL Right Inspector Rail */}
-          <section className="hidden xl:block xl:col-span-4 min-w-0">
-            <CompliancePanel />
-          </section>
+          {!isCommunityView && (
+            <section className="hidden xl:block xl:col-span-4 min-w-0">
+              <CompliancePanel />
+            </section>
+          )}
         </main>
       </div>
 
@@ -467,13 +501,14 @@ function StudioShell() {
       </AnimatePresence>
 
       {/* Mobile & Tablet Bottom Frosted Navigation Bar (< lg) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 apple-glass border-t border-[var(--border-hairline)] px-1.5 py-1.5 grid grid-cols-4 gap-1">
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 apple-glass border-t border-[var(--border-hairline)] px-1 py-1.5 grid grid-cols-5 gap-0.5">
         {[
           {
             id: 'nav-express',
             label: '1 Chạm',
             icon: Zap,
             active: activeView === 'express',
+            hasLiveDot: false,
             onClick: () => setActiveView('express'),
           },
           {
@@ -481,13 +516,23 @@ function StudioShell() {
             label: 'Video Hot',
             icon: Radar,
             active: activeView === 'autopilot',
+            hasLiveDot: false,
             onClick: () => setActiveView('autopilot'),
+          },
+          {
+            id: 'nav-community',
+            label: 'Cộng Đồng',
+            icon: Users,
+            active: activeView === 'community',
+            hasLiveDot: liveStreams.length > 0,
+            onClick: () => setActiveView('community'),
           },
           {
             id: 'nav-pro',
             label: 'Biên Tập',
             icon: SlidersHorizontal,
             active: isProStep,
+            hasLiveDot: false,
             onClick: () => setActiveView(activeProject ? 'script' : 'import'),
           },
           {
@@ -495,6 +540,7 @@ function StudioShell() {
             label: 'Xem & YPP',
             icon: ShieldCheck,
             active: inspectorDrawerOpen,
+            hasLiveDot: false,
             onClick: () => setInspectorDrawerOpen(true),
           },
         ].map((item) => {
@@ -505,7 +551,7 @@ function StudioShell() {
               type="button"
               whileTap={{ scale: 0.92 }}
               onClick={item.onClick}
-              className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-[10.5px] font-medium min-w-0 ${
+              className={`relative flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl text-[10px] font-medium min-w-0 ${
                 item.active
                   ? 'text-[var(--accent-blue)] font-semibold'
                   : 'text-[var(--text-secondary)]'
@@ -515,14 +561,18 @@ function StudioShell() {
                 <motion.span
                   layoutId="mobileBottomPill"
                   transition={SPRING_SNAPPY}
-                  className="absolute inset-x-2 top-0 h-[2.5px] rounded-full bg-[var(--accent-blue)]"
+                  className="absolute inset-x-1.5 top-0 h-[2.5px] rounded-full bg-[var(--accent-blue)]"
                 />
               )}
               <motion.span
                 animate={{ scale: item.active ? 1.12 : 1, y: item.active ? -1 : 0 }}
                 transition={SPRING_SNAPPY}
+                className="relative"
               >
                 <Icon className="w-4 h-4 mb-0.5" />
+                {item.hasLiveDot && (
+                  <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#EF4444]" />
+                )}
               </motion.span>
               <span className="truncate max-w-full">{item.label}</span>
             </motion.button>
@@ -552,6 +602,10 @@ function StudioShell() {
 
       <SettingsModal />
       <VideoPreviewModal />
+      <CallOverlay />
+      <LiveStreamStage />
+      <GroupRoomStage />
+      <MessengerDock />
     </div>
   );
 }
@@ -560,7 +614,9 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <StudioProvider>
-        <StudioShell />
+        <CommunityProvider>
+          <StudioShell />
+        </CommunityProvider>
       </StudioProvider>
     </MotionConfig>
   );
