@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   X,
@@ -34,14 +34,38 @@ export function SettingsModal() {
   const [elevenLabsApiKey, setElevenLabsApiKey] = useState('');
   const [youtubeClientId, setYoutubeClientId] = useState('');
   const [youtubeClientSecret, setYoutubeClientSecret] = useState('');
+  const resolveRedirectUri = (suffix: string, saved?: string) => {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+    const fallback = `${origin}${suffix}`;
+    if (!saved) return fallback;
+    if (
+      origin &&
+      !origin.includes('localhost') &&
+      !origin.includes('127.0.0.1') &&
+      saved.includes('localhost')
+    ) {
+      return fallback;
+    }
+    return saved;
+  };
+
   const [youtubeRedirectUri, setYoutubeRedirectUri] = useState(
-    settings?.youtubeRedirectUri || 'http://localhost:4310/api/auth/youtube/callback',
+    resolveRedirectUri('/api/auth/youtube/callback', settings?.youtubeRedirectUri),
   );
   const [tiktokClientKey, setTiktokClientKey] = useState('');
   const [tiktokClientSecret, setTiktokClientSecret] = useState('');
   const [tiktokRedirectUri, setTiktokRedirectUri] = useState(
-    settings?.tiktokRedirectUri || 'http://localhost:4310/api/auth/tiktok/callback',
+    resolveRedirectUri('/api/auth/tiktok/callback', settings?.tiktokRedirectUri),
   );
+  const [cookiesText, setCookiesText] = useState('');
+  const [uploadingCookies, setUploadingCookies] = useState(false);
+  const cookiesFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setYoutubeRedirectUri(resolveRedirectUri('/api/auth/youtube/callback', settings?.youtubeRedirectUri));
+    setTiktokRedirectUri(resolveRedirectUri('/api/auth/tiktok/callback', settings?.tiktokRedirectUri));
+  }, [settings?.youtubeRedirectUri, settings?.tiktokRedirectUri]);
 
   const [saving, setSaving] = useState(false);
   const [testingGemini, setTestingGemini] = useState(false);
@@ -412,6 +436,119 @@ export function SettingsModal() {
 
           {tab === 'system' && (
             <div className="space-y-4">
+              {/* Server-Side Cookies Vault */}
+              <div className="apple-inset p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold">
+                      Kho Cookies Tải Video Trên Server (cookies.txt)
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      Nạp cookies Netscape một lần lên Server để tải tự động Bilibili, Douyin, TikTok mà không cần qua máy người dùng.
+                    </p>
+                  </div>
+                  <span
+                    className={`text-[10.5px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${
+                      settings?.hasServerCookies
+                        ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {settings?.hasServerCookies ? 'Đã nạp Cookies trên Server' : 'Chưa có Cookies Server'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={uploadingCookies}
+                    onClick={() => cookiesFileRef.current?.click()}
+                    className="apple-btn-secondary px-3 py-1.5 text-xs"
+                  >
+                    {uploadingCookies ? 'Đang nạp...' : 'Chọn file cookies.txt lên Server'}
+                  </button>
+                  <input
+                    ref={cookiesFileRef}
+                    type="file"
+                    accept=".txt,text/plain"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setUploadingCookies(true);
+                      try {
+                        const res = await api.uploadServerCookies(file);
+                        setSettings(res.settings);
+                        notify('Đã lưu cookies.txt lên Server thành công!', 'success');
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : 'Lỗi nạp cookies', 'error');
+                      } finally {
+                        setUploadingCookies(false);
+                      }
+                    }}
+                  />
+                  {settings?.hasServerCookies && (
+                    <button
+                      type="button"
+                      disabled={uploadingCookies}
+                      onClick={async () => {
+                        setUploadingCookies(true);
+                        try {
+                          const res = await api.deleteServerCookies();
+                          setSettings(res.settings);
+                          notify('Đã xóa cookies khỏi Server.', 'success');
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : 'Lỗi xóa cookies', 'error');
+                        } finally {
+                          setUploadingCookies(false);
+                        }
+                      }}
+                      className="apple-btn-secondary px-3 py-1.5 text-xs text-[var(--accent-red)]"
+                    >
+                      Xóa Cookies Server
+                    </button>
+                  )}
+                  {settings?.isCloudServer && (
+                    <span className="text-[10.5px] font-medium px-2.5 py-1 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)]">
+                      Chế độ Cloud Server Tối Ưu RAM
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <textarea
+                    rows={3}
+                    value={cookiesText}
+                    onChange={(e) => setCookiesText(e.target.value)}
+                    placeholder="# Netscape HTTP Cookie File — Hoặc dán nội dung cookies.txt vào đây..."
+                    className="apple-input w-full px-3 py-2 text-[11px] font-mono"
+                  />
+                  {cookiesText.trim().length > 0 && (
+                    <button
+                      type="button"
+                      disabled={uploadingCookies}
+                      onClick={async () => {
+                        setUploadingCookies(true);
+                        try {
+                          const res = await api.uploadServerCookies(cookiesText);
+                          setSettings(res.settings);
+                          setCookiesText('');
+                          notify('Đã lưu cookies dán trực tiếp lên Server!', 'success');
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : 'Cookies không hợp lệ', 'error');
+                        } finally {
+                          setUploadingCookies(false);
+                        }
+                      }}
+                      className="apple-btn-primary px-3 py-1.5 text-xs"
+                    >
+                      Lưu Cookies Lên Server
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
                   { label: 'FFmpeg Video Compositor', ok: caps?.ffmpeg, desc: 'Đốt phụ đề, chèn meme & chuẩn hóa -14 LUFS' },

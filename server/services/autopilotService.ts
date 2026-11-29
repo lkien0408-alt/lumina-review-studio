@@ -20,23 +20,54 @@ import type {
   AutoPilotRunLog,
   ExpressRunStatus,
   HotVideoItem,
+  MediaInfo,
   NicheType,
   OutputLanguage,
   Project,
+  ServerAzJob,
   SourceRegion,
   SubtitlePreset,
   ToneType,
+  TtsEngine,
 } from '../types.js';
 import { applyComplianceAutoFix, evaluateCompliance } from './complianceService.js';
-import { execProcess, fetchChineseVideo, probeMedia } from './mediaService.js';
-import { renderFinalVideo } from './renderService.js';
+import { execProcess, fetchChineseVideo, generateSampleVideo, probeMedia } from './mediaService.js';
+import { getRenderStatus, renderFinalVideo } from './renderService.js';
 import { createAndMaybeRunPublishJob } from './schedulerService.js';
 import { generateReviewScript, LANGUAGE_META } from './scriptService.js';
 import { generateProjectVoiceover } from './ttsService.js';
 
 const expressStatuses = new Map<string, ExpressRunStatus>();
+const serverAzJobs = new Map<string, ServerAzJob>();
 let autoPilotTimer: NodeJS.Timeout | null = null;
 let autoPilotRunning = false;
+
+function pruneServerAzJobs(): void {
+  if (serverAzJobs.size <= 30) return;
+  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+  for (const [id, job] of serverAzJobs.entries()) {
+    if ((job.stage === 'done' || job.stage === 'error') && new Date(job.updatedAt).getTime() < cutoff) {
+      serverAzJobs.delete(id);
+    }
+  }
+}
+
+function saveServerAzJob(job: ServerAzJob): ServerAzJob {
+  const next: ServerAzJob = { ...job, updatedAt: new Date().toISOString() };
+  serverAzJobs.set(next.jobId, next);
+  pruneServerAzJobs();
+  return next;
+}
+
+export function getServerAzJob(jobId: string): ServerAzJob | null {
+  return serverAzJobs.get(jobId) || null;
+}
+
+export function listActiveServerJobs(): ServerAzJob[] {
+  return Array.from(serverAzJobs.values())
+    .filter((j) => !['done', 'error'].includes(j.stage))
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
 
 export function getExpressStatus(projectId: string): ExpressRunStatus {
   return (
@@ -254,6 +285,100 @@ export async function runExpressPipeline(
   }
 }
 
+function inferRegionFromSource(platform: string, url: string): SourceRegion {
+  const hay = `${platform} ${url}`.toLowerCase();
+  if (/bilibili|douyin|iesdouyin|xiaohongshu|xhslink|kuaishou|weibo|b23\.tv/.test(hay)) {
+    return 'CN';
+  }
+  if (/\.vn|shopee|tiki|lazada/.test(hay)) {
+    return 'VN';
+  }
+  return 'GLOBAL';
+}
+
+function buildInitialProject(params: {
+  id: string;
+  title: string;
+  platform: string;
+  sourceRegion: SourceRegion;
+  sourceUrl: string;
+  uploader: string;
+  sourcePath: string;
+  mediaInfo: MediaInfo;
+  outputLanguage: OutputLanguage;
+  niche: NicheType;
+  tone: ToneType;
+  targetFormat: AspectRatio;
+  subtitlePreset: SubtitlePreset;
+  voiceEngine?: TtsEngine;
+  voiceId?: string;
+  bgmPreset?: Project['mixConfig']['bgmPreset'];
+}): Project {
+  const now = new Date().toISOString();
+  const langMeta = LANGUAGE_META[params.outputLanguage] || LANGUAGE_META['vi-VN'];
+  const bgmPreset = params.bgmPreset || 'tech-pulse';
+  const voiceEngine = params.voiceEngine || 'edge';
+  const voiceId = params.voiceId || langMeta.defaultEdgeVoice;
+  return {
+    id: params.id,
+    title: params.title,
+    platform: params.platform,
+    sourceRegion: params.sourceRegion,
+    sourceUrl: params.sourceUrl,
+    uploader: params.uploader,
+    sourcePath: params.sourcePath,
+    sourceUrlPath: `${toMediaUrl(params.sourcePath)}?t=${Date.now()}`,
+    mediaInfo: params.mediaInfo,
+    outputLanguage: params.outputLanguage,
+    niche: params.niche,
+    tone: params.tone,
+    targetFormat: params.targetFormat,
+    scenes: [],
+    seo: {
+      youtubeTitle: params.title,
+      youtubeDescription: '',
+      youtubeTags: [params.niche, 'review'],
+      tiktokCaption: params.title,
+      tiktokHashtags: ['#review', '#trending', '#fyp'],
+      detectedChineseContext: '',
+    },
+    voiceConfig: {
+      engine: voiceEngine,
+      voiceId,
+      voiceLabel: voiceId,
+      stylePrompt: '',
+      rate: '+0%',
+      pitch: '+0Hz',
+      vocalMastering: true,
+    },
+    mixConfig: {
+      voiceVolume: 1.0,
+      bgmPreset,
+      bgmLabel: bgmPreset,
+      bgmIsRoyaltyFree: true,
+      bgmVolume: 0.14,
+      originalAudioVolume: 0,
+      autoDucking: true,
+    },
+    visualConfig: {
+      aspectRatio: params.targetFormat,
+      editorialFrame: true,
+      burnSubtitles: true,
+      showTopPill: true,
+      showSceneHeadline: true,
+      subtleMirror: false,
+      channelName: 'Lumina Review',
+      reviewBadge: 'Phân Tích Độc Lập',
+      subtitleScale: 1,
+    },
+    proRender: { ...DEFAULT_PRO_RENDER, subtitlePreset: params.subtitlePreset },
+    proAudio: { ...DEFAULT_PRO_AUDIO },
+    complianceConfig: { discloseSyntheticMedia: true, creatorNotes: '' },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export async function runAutoPilotCycle(manualTrigger = false): Promise<AutoPilotRunLog> {
   if (autoPilotRunning) {
     throw new Error('Auto-Pilot đang chạy một chu kỳ khác. Vui lòng đợi hoàn tất.');
@@ -298,9 +423,7 @@ export async function runAutoPilotCycle(manualTrigger = false): Promise<AutoPilo
         details.push(`Đang tải [${item.region}] ${item.title}...`);
         const fetched = await fetchChineseVideo(item.url, projDir);
         const mediaInfo = await probeMedia(fetched.filepath);
-
-        const now = new Date().toISOString();
-        const proj: Project = {
+        const proj = buildInitialProject({
           id: pid,
           title: fetched.title,
           platform: fetched.platform,
@@ -308,56 +431,16 @@ export async function runAutoPilotCycle(manualTrigger = false): Promise<AutoPilo
           sourceUrl: item.url,
           uploader: fetched.uploader || item.uploader,
           sourcePath: fetched.filepath,
-          sourceUrlPath: `${toMediaUrl(fetched.filepath)}?t=${Date.now()}`,
           mediaInfo,
           outputLanguage: cfg.outputLanguage,
           niche: (cfg.topics.includes(item.topic as NicheType) ? item.topic : cfg.topics[0]) as NicheType,
           tone: cfg.tone,
           targetFormat: cfg.targetFormat,
-          scenes: [],
-          seo: {
-            youtubeTitle: fetched.title,
-            youtubeDescription: '',
-            youtubeTags: [item.topic, 'review'],
-            tiktokCaption: fetched.title,
-            tiktokHashtags: ['#review', '#trending', '#fyp'],
-            detectedChineseContext: '',
-          },
-          voiceConfig: {
-            engine: cfg.voiceEngine,
-            voiceId: cfg.voiceId,
-            voiceLabel: cfg.voiceId,
-            stylePrompt: '',
-            rate: '+0%',
-            pitch: '+0Hz',
-            vocalMastering: true,
-          },
-          mixConfig: {
-            voiceVolume: 1.0,
-            bgmPreset: cfg.bgmPreset,
-            bgmLabel: cfg.bgmPreset,
-            bgmIsRoyaltyFree: true,
-            bgmVolume: 0.14,
-            originalAudioVolume: 0,
-            autoDucking: true,
-          },
-          visualConfig: {
-            aspectRatio: cfg.targetFormat,
-            editorialFrame: true,
-            burnSubtitles: true,
-            showTopPill: true,
-            showSceneHeadline: true,
-            subtleMirror: false,
-            channelName: 'Lumina Review',
-            reviewBadge: 'Phân Tích Độc Lập',
-            subtitleScale: 1,
-          },
-          proRender: { ...DEFAULT_PRO_RENDER, subtitlePreset: cfg.subtitlePreset },
-          proAudio: { ...DEFAULT_PRO_AUDIO },
-          complianceConfig: { discloseSyntheticMedia: true, creatorNotes: '' },
-          createdAt: now,
-          updatedAt: now,
-        };
+          subtitlePreset: cfg.subtitlePreset,
+          voiceEngine: cfg.voiceEngine,
+          voiceId: cfg.voiceId,
+          bgmPreset: cfg.bgmPreset,
+        });
         upsertProject(proj);
 
         const finished = await runExpressPipeline(pid, {
@@ -439,4 +522,203 @@ export function startAutoPilotScheduler(): void {
       await runAutoPilotCycle(false);
     }
   }, 60_000);
+}
+
+export interface StartServerAzOptions {
+  projectId?: string;
+  url?: string;
+  outputLanguage?: OutputLanguage;
+  niche?: NicheType;
+  tone?: ToneType;
+  targetFormat?: AspectRatio;
+  subtitlePreset?: SubtitlePreset;
+  autoInsertMemes?: boolean;
+  voiceEngine?: TtsEngine;
+  voiceId?: string;
+  autoPublishPlatforms?: Array<'youtube' | 'tiktok'>;
+  privacyStatus?: 'public' | 'unlisted' | 'private';
+}
+
+export function startServerAzJob(options: StartServerAzOptions): ServerAzJob {
+  const jobId = uuid();
+  const now = new Date().toISOString();
+  const outputLanguage: OutputLanguage = options.outputLanguage || 'vi-VN';
+  const niche: NicheType = options.niche || 'gadget';
+  const tone: ToneType = options.tone || 'witty';
+  const targetFormat: AspectRatio = options.targetFormat === '16:9' ? '16:9' : '9:16';
+  const subtitlePreset: SubtitlePreset = options.subtitlePreset || 'viral_bold';
+  const cleanUrl = options.url?.trim() || '';
+
+  let job: ServerAzJob = saveServerAzJob({
+    jobId,
+    projectId: options.projectId,
+    stage: 'queued',
+    stepIndex: 0,
+    progress: 4,
+    message: cleanUrl
+      ? 'Server đang khởi tạo phiên tải video từ link...'
+      : options.projectId
+        ? 'Server đang chuẩn bị dự án cho dây chuyền A–Z...'
+        : 'Server đang tạo video mẫu & kích hoạt dây chuyền A–Z...',
+    startedAt: now,
+    updatedAt: now,
+  });
+
+  const patchJob = (patch: Partial<ServerAzJob>): void => {
+    job = saveServerAzJob({ ...job, ...patch });
+  };
+
+  void (async () => {
+    let syncTimer: NodeJS.Timeout | null = null;
+    try {
+      let targetProjectId = options.projectId;
+      if (targetProjectId) {
+        const existing = getProject(targetProjectId);
+        if (!existing) {
+          throw new Error('Không tìm thấy dự án trên server.');
+        }
+      } else if (cleanUrl) {
+        patchJob({
+          stage: 'importing',
+          stepIndex: 0,
+          progress: 8,
+          message: 'Server đang tải video nguồn từ URL vào bộ nhớ đám mây...',
+        });
+        const pid = uuid();
+        const projDir = getProjectDir(pid);
+        const fetched = await fetchChineseVideo(cleanUrl, projDir);
+        const mediaInfo = await probeMedia(fetched.filepath);
+        const region = inferRegionFromSource(fetched.platform, cleanUrl);
+        upsertProject(
+          buildInitialProject({
+            id: pid,
+            title: fetched.title,
+            platform: fetched.platform,
+            sourceRegion: region,
+            sourceUrl: cleanUrl,
+            uploader: fetched.uploader || fetched.platform.toUpperCase(),
+            sourcePath: fetched.filepath,
+            mediaInfo,
+            outputLanguage,
+            niche,
+            tone,
+            targetFormat,
+            subtitlePreset,
+            voiceEngine: options.voiceEngine,
+            voiceId: options.voiceId,
+          }),
+        );
+        targetProjectId = pid;
+        patchJob({
+          projectId: pid,
+          progress: 14,
+          message: 'Server đã tải xong video nguồn, đang chạy AI viết kịch bản...',
+        });
+      } else {
+        patchJob({
+          stage: 'importing',
+          stepIndex: 0,
+          progress: 8,
+          message: 'Server đang tạo clip mẫu tốc độ cao trên đám mây...',
+        });
+        const pid = uuid();
+        const projDir = getProjectDir(pid);
+        const sourcePath = path.join(projDir, 'source.mp4');
+        await generateSampleVideo(sourcePath, targetFormat);
+        const mediaInfo = await probeMedia(sourcePath);
+        upsertProject(
+          buildInitialProject({
+            id: pid,
+            title:
+              targetFormat === '9:16'
+                ? 'Clip Review Công Nghệ (Dọc 9:16)'
+                : 'Clip Review Sản Phẩm (Ngang 16:9)',
+            platform: 'studio',
+            sourceRegion: 'VN',
+            sourceUrl: '',
+            uploader: 'Lumina Cloud Studio',
+            sourcePath,
+            mediaInfo,
+            outputLanguage,
+            niche,
+            tone,
+            targetFormat,
+            subtitlePreset,
+            voiceEngine: options.voiceEngine,
+            voiceId: options.voiceId,
+          }),
+        );
+        targetProjectId = pid;
+        patchJob({
+          projectId: pid,
+          progress: 14,
+          message: 'Server đã khởi tạo xong clip mẫu, đang chuyển qua AI A–Z...',
+        });
+      }
+
+      syncTimer = setInterval(() => {
+        if (!targetProjectId) return;
+        const st = getExpressStatus(targetProjectId);
+        if (st.stage === 'idle') return;
+        let effectiveProgress = st.progress;
+        if (st.stage === 'render') {
+          const rStat = getRenderStatus(targetProjectId);
+          if (rStat && rStat.status === 'rendering') {
+            effectiveProgress = Math.max(72, Math.min(91, 72 + Math.round((rStat.progress / 100) * 19)));
+          }
+        }
+        if (st.stage === 'done' || st.stage === 'error') return;
+        if (
+          job.stage !== st.stage ||
+          job.progress !== effectiveProgress ||
+          job.message !== st.message
+        ) {
+          patchJob({
+            projectId: targetProjectId,
+            stage: st.stage as ServerAzJob['stage'],
+            stepIndex: st.stepIndex,
+            progress: effectiveProgress,
+            message: st.message,
+          });
+        }
+      }, 350);
+
+      await runExpressPipeline(targetProjectId, {
+        outputLanguage,
+        niche,
+        tone,
+        targetFormat,
+        subtitlePreset,
+        autoInsertMemes: options.autoInsertMemes ?? true,
+        voiceEngine: options.voiceEngine,
+        voiceId: options.voiceId,
+        autoPublishPlatforms: options.autoPublishPlatforms,
+        privacyStatus: options.privacyStatus,
+      });
+
+      clearInterval(syncTimer);
+      syncTimer = null;
+      patchJob({
+        projectId: targetProjectId,
+        stage: 'done',
+        stepIndex: 5,
+        progress: 100,
+        message: 'Hoàn tất video A–Z hoàn toàn trên Server!',
+      });
+    } catch (err) {
+      if (syncTimer) {
+        clearInterval(syncTimer);
+        syncTimer = null;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      patchJob({
+        stage: 'error',
+        progress: 0,
+        message: 'Quy trình A–Z trên Server gặp lỗi',
+        error: msg,
+      });
+    }
+  })();
+
+  return job;
 }

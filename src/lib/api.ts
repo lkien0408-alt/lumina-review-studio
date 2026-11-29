@@ -8,6 +8,7 @@ import type {
   BgmTrackOption,
   ComplianceReport,
   ExpressRunStatus,
+  ServerAzJob,
   HealthResponse,
   HotVideoItem,
   MemeAsset,
@@ -25,11 +26,51 @@ import type {
   VoiceOption,
 } from '../types';
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
-  const data = (await res.json()) as T & { ok?: boolean; message?: string };
+async function requestJson<T>(url: string, init?: RequestInit, retriesLeft = 2): Promise<T> {
+  const isGet = !init?.method || init.method.toUpperCase() === 'GET';
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch (err) {
+    if (isGet && retriesLeft > 0) {
+      await new Promise((r) => setTimeout(r, 1500));
+      return requestJson<T>(url, init, retriesLeft - 1);
+    }
+    throw new Error(
+      err instanceof Error && err.message
+        ? `Không kết nối được tới Server (${err.message}). Nếu Render vừa khởi động lại, vui lòng thử lại sau vài giây.`
+        : 'Không kết nối được tới Server. Vui lòng kiểm tra kết nối và thử lại.',
+    );
+  }
+
+  const canRetryGateway = res.status === 502 || res.status === 503 || (res.status === 504 && isGet);
+  if (canRetryGateway && retriesLeft > 0) {
+    await new Promise((r) => setTimeout(r, 1800));
+    return requestJson<T>(url, init, retriesLeft - 1);
+  }
+
+  const rawText = await res.text();
+  let data: (T & { ok?: boolean; message?: string }) | null = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as T & { ok?: boolean; message?: string };
+    } catch {
+      if (!res.ok) {
+        throw new Error(
+          res.status === 504 || res.status === 502
+            ? `Server đang quá tải hoặc hết thời gian chờ (${res.status}). Hãy dùng quy trình Tự Động A–Z chạy nền trên Server!`
+            : `Server trả về lỗi không xác định (${res.status}).`,
+        );
+      }
+      throw new Error('Dữ liệu phản hồi từ Server không đúng định dạng JSON.');
+    }
+  }
+
   if (!res.ok) {
-    throw new Error(data.message || `Yêu cầu thất bại (${res.status})`);
+    throw new Error(data?.message || `Yêu cầu thất bại (${res.status})`);
+  }
+  if (!data) {
+    throw new Error('Server trả về phản hồi rỗng.');
   }
   return data;
 }
@@ -194,6 +235,51 @@ export const api = {
       project?: Project;
       compliance?: ComplianceReport;
     }>(`/api/projects/${id}/express-status`),
+
+  startServerAzJob: (body: {
+    projectId?: string;
+    url?: string;
+    outputLanguage?: OutputLanguage;
+    niche?: NicheType;
+    tone?: ToneType;
+    targetFormat?: AspectRatio;
+    subtitlePreset?: SubtitlePreset;
+    autoInsertMemes?: boolean;
+    voiceEngine?: TtsEngine;
+    voiceId?: string;
+    autoPublishPlatforms?: Array<'youtube' | 'tiktok'>;
+    privacyStatus?: 'public' | 'unlisted' | 'private';
+  }) =>
+    requestJson<{ ok: boolean; job: ServerAzJob }>('/api/express/auto', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  getServerAzJob: (jobId: string) =>
+    requestJson<{
+      ok: boolean;
+      job: ServerAzJob;
+      project?: Project;
+      compliance?: ComplianceReport;
+    }>(`/api/express/jobs/${jobId}`),
+
+  listActiveServerJobs: () =>
+    requestJson<{ ok: boolean; jobs: ServerAzJob[] }>('/api/jobs/active'),
+
+  uploadServerCookies: async (fileOrText: File | string) => {
+    const cookiesText = typeof fileOrText === 'string' ? fileOrText : await fileOrText.text();
+    return requestJson<{ ok: boolean; settings: PublicSettings }>('/api/settings/cookies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookiesText }),
+    });
+  },
+
+  deleteServerCookies: () =>
+    requestJson<{ ok: boolean; settings: PublicSettings }>('/api/settings/cookies', {
+      method: 'DELETE',
+    }),
 
   generateScript: (
     id: string,

@@ -113,7 +113,8 @@ export function VideoPreviewModal() {
               <div className="text-center p-8 text-white/80 space-y-3">
                 <Film className="w-10 h-10 mx-auto opacity-60" />
                 <p className="text-xs max-w-md mx-auto">
-                  Nền tảng này không cho nhúng trình phát trực tiếp. Bạn có thể bấm nút bên dưới để lấy video về máy và xem trực tiếp trong studio.
+                  Nền tảng này không cho nhúng trình phát trực tiếp. Bạn có thể bấm nút bên dưới để
+                  Server tải video nguồn và phát trực tiếp trong Studio.
                 </p>
                 <a
                   href={previewModal.url}

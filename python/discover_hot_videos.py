@@ -233,6 +233,8 @@ def main() -> None:
         for reg in regions[:3]:
             base_q = qmap.get(reg) or qmap.get("GLOBAL") or t
             full_q = f"{base_q} {extra_kw}".strip()
+            if args.duration_filter == "short" and reg != "CN" and "shorts" not in full_q.lower():
+                full_q = f"{full_q} shorts"
             raw_items.extend(search_yt_dlp(full_q, t, reg, limit=per_pair))
 
     # Filter & deduplicate

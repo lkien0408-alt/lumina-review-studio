@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -22,8 +23,22 @@ export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const BGM_DIR = path.join(DATA_DIR, 'bgm');
 export const MEMES_DIR = path.join(DATA_DIR, 'memes');
 export const SFX_DIR = path.join(DATA_DIR, 'sfx');
+export const COOKIES_PATH = path.join(DATA_DIR, 'server_cookies.txt');
+export const IS_CONSTRAINED_CLOUD =
+  process.env.RENDER === 'true' ||
+  process.env.LOW_MEMORY_MODE === '1' ||
+  os.totalmem() < 1.5 * 1024 ** 3;
+
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 const SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
+
+export function hasServerCookies(): boolean {
+  try {
+    return fs.existsSync(COOKIES_PATH) && fs.statSync(COOKIES_PATH).size > 20;
+  } catch {
+    return false;
+  }
+}
 
 export const DEFAULT_PRO_RENDER: ProRenderConfig = {
   encoder: 'auto',
@@ -252,14 +267,14 @@ export function getSettings(): ServerSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
-    geminiApiKey: stored.geminiApiKey ?? DEFAULT_SETTINGS.geminiApiKey,
-    elevenLabsApiKey: stored.elevenLabsApiKey ?? DEFAULT_SETTINGS.elevenLabsApiKey,
-    youtubeClientId: stored.youtubeClientId ?? DEFAULT_SETTINGS.youtubeClientId,
-    youtubeClientSecret: stored.youtubeClientSecret ?? DEFAULT_SETTINGS.youtubeClientSecret,
-    youtubeRedirectUri: stored.youtubeRedirectUri || DEFAULT_SETTINGS.youtubeRedirectUri,
-    tiktokClientKey: stored.tiktokClientKey ?? DEFAULT_SETTINGS.tiktokClientKey,
-    tiktokClientSecret: stored.tiktokClientSecret ?? DEFAULT_SETTINGS.tiktokClientSecret,
-    tiktokRedirectUri: stored.tiktokRedirectUri || DEFAULT_SETTINGS.tiktokRedirectUri,
+    geminiApiKey: stored.geminiApiKey?.trim() || DEFAULT_SETTINGS.geminiApiKey,
+    elevenLabsApiKey: stored.elevenLabsApiKey?.trim() || DEFAULT_SETTINGS.elevenLabsApiKey,
+    youtubeClientId: stored.youtubeClientId?.trim() || DEFAULT_SETTINGS.youtubeClientId,
+    youtubeClientSecret: stored.youtubeClientSecret?.trim() || DEFAULT_SETTINGS.youtubeClientSecret,
+    youtubeRedirectUri: stored.youtubeRedirectUri?.trim() || DEFAULT_SETTINGS.youtubeRedirectUri,
+    tiktokClientKey: stored.tiktokClientKey?.trim() || DEFAULT_SETTINGS.tiktokClientKey,
+    tiktokClientSecret: stored.tiktokClientSecret?.trim() || DEFAULT_SETTINGS.tiktokClientSecret,
+    tiktokRedirectUri: stored.tiktokRedirectUri?.trim() || DEFAULT_SETTINGS.tiktokRedirectUri,
   };
 }
 
@@ -284,6 +299,8 @@ export function getPublicSettings(): PublicSettings {
     geminiKeyPreview: maskSecret(s.geminiApiKey),
     hasElevenLabsKey: Boolean(s.elevenLabsApiKey?.trim()),
     elevenLabsKeyPreview: maskSecret(s.elevenLabsApiKey),
+    hasServerCookies: hasServerCookies(),
+    isCloudServer: IS_CONSTRAINED_CLOUD,
     youtubeConfigured: Boolean(s.youtubeClientId?.trim() && s.youtubeClientSecret?.trim()),
     youtubeConnected: Boolean(s.youtubeTokens?.access_token || s.youtubeTokens?.refresh_token),
     youtubeClientIdPreview: maskSecret(s.youtubeClientId),

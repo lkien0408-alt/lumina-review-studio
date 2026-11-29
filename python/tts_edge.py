@@ -61,6 +61,39 @@ def synth_with_gtts(text: str, lang_code: str, out_path: Path) -> None:
     tts.save(str(out_path))
 
 
+async def _fetch_edge_audio(
+    text: str,
+    voice: str,
+    rate_str: str,
+    pitch_str: str,
+) -> tuple[bytearray, list[dict]]:
+    import edge_tts
+
+    audio_buf = bytearray()
+    words: list[dict] = []
+    communicate = edge_tts.Communicate(
+        text,
+        voice,
+        rate=rate_str,
+        pitch=pitch_str,
+        boundary="SentenceBoundary",
+    )
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            audio_buf.extend(chunk["data"])
+        elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+            words.append(
+                {
+                    "text": chunk.get("text", ""),
+                    "offsetSec": round(chunk.get("offset", 0) / 10_000_000, 3),
+                    "durationSec": round(chunk.get("duration", 0) / 10_000_000, 3),
+                }
+            )
+    if len(audio_buf) == 0:
+        raise RuntimeError("Empty audio buffer received from Edge TTS")
+    return audio_buf, words
+
+
 async def synth_scene(
     scene: dict,
     index: int,
@@ -69,9 +102,8 @@ async def synth_scene(
     lang_code: str,
     base_rate: int,
     base_pitch: int,
+    edge_state: dict,
 ) -> dict:
-    import edge_tts
-
     emotion = scene.get("emotion", "neutral")
     d_rate, d_pitch = EMOTION_OFFSETS.get(emotion, (0, 0))
     final_rate = max(-40, min(40, base_rate + d_rate))
@@ -84,45 +116,30 @@ async def synth_scene(
     out_path = out_dir / f"scene_{index}_raw.mp3"
     last_error: Exception | None = None
 
-    for attempt in range(1, 5):
-        rate_str = "+0%" if attempt >= 3 else format_offset(final_rate, "%")
-        pitch_str = "+0Hz" if attempt >= 3 else format_offset(final_pitch, "Hz")
-        audio_buf = bytearray()
-        words = []
-        try:
-            communicate = edge_tts.Communicate(
-                text,
-                voice,
-                rate=rate_str,
-                pitch=pitch_str,
-                boundary="SentenceBoundary",
-            )
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    audio_buf.extend(chunk["data"])
-                elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
-                    words.append(
-                        {
-                            "text": chunk.get("text", ""),
-                            "offsetSec": round(chunk.get("offset", 0) / 10_000_000, 3),
-                            "durationSec": round(chunk.get("duration", 0) / 10_000_000, 3),
-                        }
-                    )
-            if len(audio_buf) == 0:
-                raise RuntimeError("Empty audio buffer received from Edge TTS")
-            with open(out_path, "wb") as f:
-                f.write(audio_buf)
-            return {
-                "sceneId": scene.get("id"),
-                "index": index,
-                "rawPath": str(out_path),
-                "cleanText": text,
-                "provider": "edge",
-                "words": words,
-            }
-        except Exception as exc:
-            last_error = exc
-            await asyncio.sleep(0.75 * attempt)
+    if not edge_state.get("disabled"):
+        for attempt in range(1, 3):
+            rate_str = "+0%" if attempt == 2 else format_offset(final_rate, "%")
+            pitch_str = "+0Hz" if attempt == 2 else format_offset(final_pitch, "Hz")
+            try:
+                audio_buf, words = await asyncio.wait_for(
+                    _fetch_edge_audio(text, voice, rate_str, pitch_str),
+                    timeout=8.0,
+                )
+                with open(out_path, "wb") as f:
+                    f.write(audio_buf)
+                return {
+                    "sceneId": scene.get("id"),
+                    "index": index,
+                    "rawPath": str(out_path),
+                    "cleanText": text,
+                    "provider": "edge",
+                    "words": words,
+                }
+            except Exception as exc:
+                last_error = exc
+                if attempt < 2:
+                    await asyncio.sleep(0.35)
+        edge_state["disabled"] = True
 
     # Tier 2 multi-language fallback via gTTS
     try:
@@ -138,8 +155,9 @@ async def synth_scene(
             "words": [],
         }
     except Exception as gtts_exc:
+        detail = last_error or "Edge TTS skipped via circuit breaker"
         raise RuntimeError(
-            f"Cả Edge TTS và gTTS đều thất bại (cảnh {index + 1}): {last_error} | {gtts_exc}"
+            f"Cả Edge TTS và gTTS đều thất bại (cảnh {index + 1}): {detail} | {gtts_exc}"
         )
 
 
@@ -152,20 +170,43 @@ async def run_all(args: argparse.Namespace) -> dict:
     base_rate = parse_offset(args.rate)
     base_pitch = parse_offset(args.pitch)
 
-    results = []
-    for idx, scene in enumerate(scenes):
-        res = await synth_scene(
-            scene,
-            idx,
-            out_dir,
-            args.voice,
-            args.lang,
-            base_rate,
-            base_pitch,
+    if not scenes:
+        return {"ok": True, "scenes": [], "gttsFallbackCount": 0}
+
+    edge_state = {"disabled": False}
+    res0 = await synth_scene(
+        scenes[0],
+        0,
+        out_dir,
+        args.voice,
+        args.lang,
+        base_rate,
+        base_pitch,
+        edge_state,
+    )
+
+    if len(scenes) > 1:
+        sem = asyncio.Semaphore(3)
+
+        async def run_indexed(idx: int, sc: dict) -> dict:
+            async with sem:
+                return await synth_scene(
+                    sc,
+                    idx,
+                    out_dir,
+                    args.voice,
+                    args.lang,
+                    base_rate,
+                    base_pitch,
+                    edge_state,
+                )
+
+        rest = await asyncio.gather(
+            *(run_indexed(idx, sc) for idx, sc in enumerate(scenes[1:], start=1))
         )
-        results.append(res)
-        if idx < len(scenes) - 1:
-            await asyncio.sleep(0.45)
+        results = [res0, *rest]
+    else:
+        results = [res0]
 
     gtts_count = sum(1 for r in results if r.get("provider") == "gtts")
     return {"ok": True, "scenes": results, "gttsFallbackCount": gtts_count}

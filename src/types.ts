@@ -234,6 +234,18 @@ export interface ExpressRunStatus {
   error?: string;
 }
 
+export interface ServerAzJob {
+  jobId: string;
+  projectId?: string;
+  stage: 'queued' | 'importing' | 'script' | 'voice' | 'compliance' | 'render' | 'publish' | 'done' | 'error';
+  stepIndex: number;
+  progress: number;
+  message: string;
+  error?: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
 export interface PublishJob {
   id: string;
   projectId: string;
@@ -319,6 +331,8 @@ export interface PublicSettings {
   geminiKeyPreview: string;
   hasElevenLabsKey: boolean;
   elevenLabsKeyPreview: string;
+  hasServerCookies?: boolean;
+  isCloudServer?: boolean;
   youtubeConfigured: boolean;
   youtubeConnected: boolean;
   youtubeClientIdPreview: string;

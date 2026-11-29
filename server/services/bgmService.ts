@@ -25,21 +25,21 @@ const BUILTIN_TRACKS: Array<{
     label: 'Apple Minimal Pad',
     description: 'Nhạc nền điện tử tối giản, êm dịu chuẩn keynote (Miễn bản quyền 100%)',
     expr:
-      'aevalsrc=(0.24*sin(2*PI*220*t)+0.16*sin(2*PI*277.18*t)+0.14*sin(2*PI*329.63*t)+0.10*sin(2*PI*440*t))*(0.65+0.35*sin(2*PI*0.18*t)):s=44100:d=24',
+      'aevalsrc=(0.24*sin(2*PI*220*t)+0.16*sin(2*PI*277.18*t)+0.14*sin(2*PI*329.63*t)+0.10*sin(2*PI*440*t))*(0.65+0.35*sin(2*PI*0.18*t)):s=44100:d=12',
   },
   {
     id: 'lofi-chill',
     label: 'Lo-Fi Warm Keys',
     description: 'Âm ấm thư giãn cho video review ẩm thực, đời sống, kể chuyện',
     expr:
-      'aevalsrc=(0.22*sin(2*PI*196*t)+0.18*sin(2*PI*246.94*t)+0.15*sin(2*PI*293.66*t)+0.09*sin(2*PI*392*t))*(0.6+0.4*sin(2*PI*0.25*t)):s=44100:d=24',
+      'aevalsrc=(0.22*sin(2*PI*196*t)+0.18*sin(2*PI*246.94*t)+0.15*sin(2*PI*293.66*t)+0.09*sin(2*PI*392*t))*(0.6+0.4*sin(2*PI*0.25*t)):s=44100:d=12',
   },
   {
     id: 'tech-pulse',
     label: 'Tech Studio Pulse',
     description: 'Nhịp sạch hiện đại phù hợp review đồ công nghệ, gia dụng Trung Quốc',
     expr:
-      'aevalsrc=(0.20*sin(2*PI*261.63*t)+0.16*sin(2*PI*329.63*t)+0.14*sin(2*PI*392*t))*(0.55+0.45*abs(sin(2*PI*1.2*t))):s=44100:d=24',
+      'aevalsrc=(0.20*sin(2*PI*261.63*t)+0.16*sin(2*PI*329.63*t)+0.14*sin(2*PI*392*t))*(0.55+0.45*abs(sin(2*PI*1.2*t))):s=44100:d=12',
   },
 ];
 
@@ -58,7 +58,9 @@ export async function ensureBuiltinBgm(
       '-i',
       spec.expr,
       '-af',
-      'lowpass=f=1200,aecho=0.8:0.88:45:0.35,afade=t=in:st=0:d=1.2,afade=t=out:st=22.5:d=1.5,loudnorm=I=-22:TP=-2.0:LRA=8',
+      'lowpass=f=1200,aecho=0.8:0.88:45:0.35,afade=t=in:st=0:d=1.0,afade=t=out:st=10.5:d=1.5,loudnorm=I=-22:TP=-2.0:LRA=8',
+      '-threads',
+      '1',
       '-ar',
       '44100',
       '-ac',

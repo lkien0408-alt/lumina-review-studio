@@ -76,6 +76,8 @@ export async function ensureSfxFile(sfxId: MemeSfxId): Promise<string | undefine
     expr,
     '-af',
     extraAf,
+    '-threads',
+    '1',
     '-ar',
     '44100',
     '-ac',

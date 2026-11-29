@@ -128,20 +128,26 @@ def main() -> None:
         return
 
     out_tmpl = str(out_dir / "source.%(ext)s")
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        )
+    }
+    if platform == "bilibili":
+        headers["Referer"] = "https://www.bilibili.com/"
     ydl_opts = {
-        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
         "merge_output_format": "mp4",
         "outtmpl": out_tmpl,
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
-        "http_headers": {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
-            )
-        },
+        "max_filesize": 85 * 1024 * 1024,
+        "socket_timeout": 25,
+        "retries": 2,
+        "http_headers": headers,
     }
     if args.ffmpeg and os.path.exists(args.ffmpeg):
         ydl_opts["ffmpeg_location"] = args.ffmpeg
@@ -220,8 +226,8 @@ def main() -> None:
                     "region": region,
                     "message": (
                         f"Nền tảng {platform.upper()} đang yêu cầu đăng nhập/cookies hoặc xác minh chống bot. "
-                        "Bạn vui lòng tải file cookies.txt hợp lệ từ trình duyệt "
-                        "hoặc kéo thả file MP4 từ máy vào để tiếp tục."
+                        "Bạn vui lòng nạp Cookies lên Server trong phần Cài đặt (Hệ Thống) "
+                        "hoặc kéo thả / tải file MP4 trực tiếp lên Server để tiếp tục."
                     ),
                     "detail": err_text,
                 }

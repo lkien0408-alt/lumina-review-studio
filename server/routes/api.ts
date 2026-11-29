@@ -5,6 +5,7 @@ import express from 'express';
 import multer from 'multer';
 import { v4 as uuid } from 'uuid';
 import {
+  COOKIES_PATH,
   DEFAULT_PRO_AUDIO,
   DEFAULT_PRO_RENDER,
   deleteProject,
@@ -35,8 +36,11 @@ import type {
 import {
   discoverHotVideos,
   getExpressStatus,
+  getServerAzJob,
+  listActiveServerJobs,
   runAutoPilotCycle,
   runExpressPipeline,
+  startServerAzJob,
 } from '../services/autopilotService.js';
 import { ensureBuiltinBgm, generateLyriaBgm, listBgmPresets } from '../services/bgmService.js';
 import { applyComplianceAutoFix, evaluateCompliance } from '../services/complianceService.js';
@@ -246,6 +250,62 @@ export function createApiRouter() {
     }
     updateSettings(patch);
     res.json({ ok: true, settings: getPublicSettings() });
+  });
+
+  // Server-side Cookies Vault (so URL downloads from Douyin/Bilibili/TikTok run 100% on server)
+  router.post('/settings/cookies', upload.single('cookies'), (req, res) => {
+    try {
+      let content = '';
+      if (req.file?.path) {
+        content = fs.readFileSync(req.file.path, 'utf8');
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup failure
+        }
+      } else if (typeof req.body?.cookiesText === 'string') {
+        content = req.body.cookiesText;
+      }
+
+      const trimmed = content.trim();
+      if (!trimmed || trimmed.length < 16) {
+        res.status(400).json({
+          ok: false,
+          message: 'Nội dung file cookies.txt trống hoặc không hợp lệ.',
+        });
+        return;
+      }
+      if (/<!doctype html|<html/i.test(trimmed.slice(0, 300))) {
+        res.status(400).json({
+          ok: false,
+          message: 'File tải lên là trang HTML chứ không phải định dạng Netscape cookies.txt.',
+        });
+        return;
+      }
+
+      fs.mkdirSync(path.dirname(COOKIES_PATH), { recursive: true });
+      fs.writeFileSync(COOKIES_PATH, trimmed, 'utf8');
+      res.json({ ok: true, settings: getPublicSettings() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể lưu cookies trên server.',
+      });
+    }
+  });
+
+  router.delete('/settings/cookies', (_req, res) => {
+    try {
+      if (fs.existsSync(COOKIES_PATH)) {
+        fs.unlinkSync(COOKIES_PATH);
+      }
+      res.json({ ok: true, settings: getPublicSettings() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể xóa cookies trên server.',
+      });
+    }
   });
 
   router.post('/settings/test-gemini', async (req, res) => {
@@ -525,6 +585,35 @@ export function createApiRouter() {
       expressStatus: status,
       ...(proj ? enrichProject(proj) : {}),
     });
+  });
+
+  // Full Server A-Z Async Job (bypasses Render 60s HTTP timeout completely)
+  router.post('/express/auto', (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    if (typeof body.projectId === 'string' && body.projectId && !getProject(body.projectId)) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án trên server.' });
+      return;
+    }
+    const job = startServerAzJob(body);
+    res.json({ ok: true, job });
+  });
+
+  router.get('/express/jobs/:jobId', (req, res) => {
+    const job = getServerAzJob(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ A-Z trên server.' });
+      return;
+    }
+    const proj = job.projectId ? getProject(job.projectId) : null;
+    res.json({
+      ok: true,
+      job,
+      ...(proj ? enrichProject(proj) : {}),
+    });
+  });
+
+  router.get('/jobs/active', (_req, res) => {
+    res.json({ ok: true, jobs: listActiveServerJobs() });
   });
 
   // Script & Viral SEO

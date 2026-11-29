@@ -41,6 +41,7 @@ import {
 } from '../types';
 
 const EXPRESS_STAGES = [
+  { index: 0, label: 'Tải Nguồn' },
   { index: 1, label: 'Kịch bản' },
   { index: 2, label: 'Giọng đọc' },
   { index: 3, label: 'Chuẩn YPP' },
@@ -54,15 +55,15 @@ export function ExpressStudio() {
     settings,
     hotItems,
     busy,
+    activeAzJob,
     activeExpressStatus: expressStatus,
     lastAiReport,
     setActiveView,
     importFromUrl,
     uploadLocalVideo,
-    createSampleClip,
     scanHotVideos,
     aiOptimizeActiveProject,
-    startExpressForProject,
+    startFullServerAz,
     setPreviewModal,
     notify,
   } = useStudio();
@@ -84,8 +85,21 @@ export function ExpressStudio() {
   const [showAllNiches, setShowAllNiches] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  const isAzJobActive =
+    activeAzJob !== null && !['done', 'error'].includes(activeAzJob.stage);
   const isExpressRunning =
-    expressStatus !== null && !['idle', 'done', 'error'].includes(expressStatus.stage);
+    isAzJobActive ||
+    (expressStatus !== null && !['idle', 'done', 'error'].includes(expressStatus.stage));
+  const activeProgressBanner =
+    activeAzJob &&
+    (isAzJobActive ||
+      activeAzJob.stage === 'error' ||
+      !expressStatus ||
+      activeAzJob.projectId === project?.id)
+      ? activeAzJob
+      : expressStatus && expressStatus.stage !== 'idle'
+        ? expressStatus
+        : null;
 
   const visibleNiches = showAllNiches ? NICHE_OPTIONS : NICHE_OPTIONS.slice(0, 6);
 
@@ -100,12 +114,13 @@ export function ExpressStudio() {
     notify(`Đã áp công thức "${bp.name}"!`, 'success');
   }
 
-  async function runExpressOnProject(projId: string) {
+  async function runServerAzFlow(opts: { projectId?: string; url?: string }) {
     const platforms: Array<'youtube' | 'tiktok'> = [];
     if (autoPublishYoutube && settings?.youtubeConnected) platforms.push('youtube');
     if (autoPublishTiktok && settings?.tiktokConnected) platforms.push('tiktok');
 
-    await startExpressForProject(projId, {
+    await startFullServerAz({
+      ...opts,
       outputLanguage,
       niche,
       tone,
@@ -125,23 +140,18 @@ export function ExpressStudio() {
 
   async function handleOneClickExecute() {
     if (url.trim()) {
-      const fetched = await importFromUrl(url.trim());
-      if (fetched) {
-        setUrl('');
-        await runExpressOnProject(fetched.id);
-      }
+      const cleanUrl = url.trim();
+      setUrl('');
+      await runServerAzFlow({ url: cleanUrl });
       return;
     }
 
     if (project) {
-      await runExpressOnProject(project.id);
+      await runServerAzFlow({ projectId: project.id });
       return;
     }
 
-    const created = await createSampleClip(targetFormat);
-    if (created) {
-      await runExpressOnProject(created.id);
-    }
+    await runServerAzFlow({});
   }
 
   return (
@@ -530,8 +540,8 @@ export function ExpressStudio() {
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>
                   {busy.importing
-                    ? 'Đang lấy video...'
-                    : `${expressStatus?.progress || 15}% • Đang chạy tự động...`}
+                    ? 'Server đang tải video...'
+                    : `${activeProgressBanner?.progress || 6}% • Server đang chạy A–Z...`}
                 </span>
               </>
             ) : (
@@ -543,36 +553,60 @@ export function ExpressStudio() {
           </motion.button>
         </div>
 
-        {/* Live Persistent 5-Stage Progress Beam */}
-        {expressStatus && expressStatus.stage !== 'idle' && (
+        {/* Live Persistent 6-Stage Server A-Z Progress Beam */}
+        {activeProgressBanner && (
           <motion.div
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
-            className="apple-inset p-4 space-y-3"
+            className={`apple-inset p-4 space-y-3 border ${
+              activeProgressBanner.stage === 'error'
+                ? 'border-[var(--accent-red)]/40 bg-[var(--accent-red)]/5'
+                : 'border-transparent'
+            }`}
           >
             <div className="flex items-center justify-between gap-2 text-xs font-semibold">
-              <span className="min-w-0 break-words">{expressStatus.message}</span>
+              <span
+                className={`min-w-0 break-words ${
+                  activeProgressBanner.stage === 'error' ? 'text-[var(--accent-red)]' : ''
+                }`}
+              >
+                {activeProgressBanner.stage === 'error'
+                  ? activeProgressBanner.error || activeProgressBanner.message
+                  : activeProgressBanner.message}
+              </span>
               <span className="tabular-nums text-[var(--accent-blue)] shrink-0">
-                {expressStatus.progress}%
+                {activeProgressBanner.progress}%
               </span>
             </div>
             <div className="w-full h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden">
               <motion.div
-                className="h-full rounded-full bg-gradient-to-r from-[#0071E3] via-[#5856D6] to-[#30D158]"
-                animate={{ width: `${expressStatus.progress}%` }}
+                className={`h-full rounded-full ${
+                  activeProgressBanner.stage === 'error'
+                    ? 'bg-[var(--accent-red)]'
+                    : 'bg-gradient-to-r from-[#0071E3] via-[#5856D6] to-[#30D158]'
+                }`}
+                animate={{ width: `${activeProgressBanner.progress}%` }}
                 transition={{ duration: 0.35 }}
               />
             </div>
-            <div className="grid grid-cols-5 gap-1 text-[10px] sm:text-[10.5px]">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 text-[10px] sm:text-[10.5px]">
               {EXPRESS_STAGES.map((st) => {
-                const done = expressStatus.stepIndex >= st.index || expressStatus.stage === 'done';
+                const isDone =
+                  activeProgressBanner.stage === 'done' ||
+                  activeProgressBanner.stepIndex > st.index;
+                const isCurrent =
+                  activeProgressBanner.stage !== 'done' &&
+                  activeProgressBanner.stage !== 'error' &&
+                  activeProgressBanner.stepIndex === st.index;
                 return (
                   <div
                     key={st.index}
                     className={`text-center py-1 px-1 rounded-lg font-medium transition-colors leading-tight ${
-                      done
+                      isDone
                         ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
-                        : 'text-[var(--text-tertiary)]'
+                        : isCurrent
+                          ? 'bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] font-semibold'
+                          : 'text-[var(--text-tertiary)]'
                     }`}
                   >
                     {st.label}
@@ -617,8 +651,7 @@ export function ExpressStudio() {
                             await importFromUrl(item.url);
                           },
                           onImportAndRun: async () => {
-                            const p = await importFromUrl(item.url);
-                            if (p) await runExpressOnProject(p.id);
+                            await runServerAzFlow({ url: item.url });
                           },
                         })
                       }
@@ -673,8 +706,7 @@ export function ExpressStudio() {
                           await importFromUrl(item.url);
                         },
                         onImportAndRun: async () => {
-                          const p = await importFromUrl(item.url);
-                          if (p) await runExpressOnProject(p.id);
+                          await runServerAzFlow({ url: item.url });
                         },
                       })
                     }
@@ -686,10 +718,7 @@ export function ExpressStudio() {
                   <button
                     type="button"
                     disabled={busy.importing || isExpressRunning}
-                    onClick={async () => {
-                      const p = await importFromUrl(item.url);
-                      if (p) await runExpressOnProject(p.id);
-                    }}
+                    onClick={() => runServerAzFlow({ url: item.url })}
                     className="apple-btn-primary py-2 px-2 text-[11px] flex items-center justify-center gap-1 min-w-0"
                   >
                     <Zap className="w-3 h-3 shrink-0" />

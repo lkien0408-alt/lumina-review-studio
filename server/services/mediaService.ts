@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ffmpegStatic from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
-import { ROOT_DIR } from '../store.js';
+import { COOKIES_PATH, hasServerCookies, IS_CONSTRAINED_CLOUD, ROOT_DIR } from '../store.js';
 import type { AspectRatio, MediaInfo, SourceRegion } from '../types.js';
 
 export function getFfmpegPath(): string {
@@ -185,8 +185,14 @@ export async function fetchChineseVideo(
   const scriptPath = path.join(ROOT_DIR, 'python', 'fetch_cn_video.py');
   const ffmpeg = getFfmpegPath();
   const args = [scriptPath, '--url', url, '--out-dir', outDir, '--ffmpeg', ffmpeg];
-  if (cookiesPath && fs.existsSync(cookiesPath)) {
-    args.push('--cookies', cookiesPath);
+  const effectiveCookies =
+    cookiesPath && fs.existsSync(cookiesPath)
+      ? cookiesPath
+      : hasServerCookies()
+        ? COOKIES_PATH
+        : '';
+  if (effectiveCookies) {
+    args.push('--cookies', effectiveCookies);
   }
 
   const res = await execProcess('python', args, {
@@ -238,21 +244,25 @@ export async function generateSampleVideo(
 ): Promise<MediaInfo> {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   const ffmpeg = getFfmpegPath();
-  const size = format === '9:16' ? '720x1280' : '1280x720';
-  const durationSec = 18;
+  const size = IS_CONSTRAINED_CLOUD
+    ? format === '9:16'
+      ? '540x960'
+      : '960x540'
+    : format === '9:16'
+      ? '720x1280'
+      : '1280x720';
+  const fps = IS_CONSTRAINED_CLOUD ? 24 : 30;
+  const durationSec = IS_CONSTRAINED_CLOUD ? 15 : 18;
 
-  // Dynamic colorful kinetic visual motion clip for immediate studio testing
-  const filterComplex = [
-    `[0:v]scale=${size},format=yuv420p,eq=saturation=1.18:contrast=1.06[vout]`,
-    `[1:a]volume=0.08[aout]`,
-  ].join(';');
+  // Lightweight kinetic motion clip optimized for both 0.1 vCPU cloud containers & local
+  const filterComplex = `[0:v]hue=h=t*18:s=1.1,format=yuv420p[vout];[1:a]volume=0.06[aout]`;
 
   const res = await execProcess(ffmpeg, [
     '-y',
     '-f',
     'lavfi',
     '-i',
-    `mandelbrot=size=${size}:rate=30:maxiter=64`,
+    `testsrc2=size=${size}:rate=${fps}:duration=${durationSec}`,
     '-f',
     'lavfi',
     '-i',
@@ -268,13 +278,17 @@ export async function generateSampleVideo(
     '-c:v',
     'libx264',
     '-preset',
-    'veryfast',
+    'ultrafast',
     '-crf',
-    '22',
+    '24',
+    '-threads',
+    '1',
+    '-tune',
+    'zerolatency',
     '-c:a',
     'aac',
     '-b:a',
-    '128k',
+    '96k',
     '-movflags',
     '+faststart',
     outPath,

@@ -203,7 +203,7 @@ export function ImportStep() {
               )}
             </div>
             <div>
-              <p className="text-sm font-semibold">Tải Video MP4 / MOV từ máy</p>
+              <p className="text-sm font-semibold">Tải Video MP4 / MOV lên Studio Server</p>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 Kéo thả tệp có sẵn hoặc bấm để chọn file
               </p>

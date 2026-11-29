@@ -432,7 +432,7 @@ export async function generateReviewScript(
   const ai = new GoogleGenAI({ apiKey });
   const sourcePath = project.sourcePath;
   if (!fs.existsSync(sourcePath)) {
-    throw new Error('Không tìm thấy file video nguồn trên máy.');
+    throw new Error('Không tìm thấy file video nguồn trên server.');
   }
 
   const uploaded = await ai.files.upload({

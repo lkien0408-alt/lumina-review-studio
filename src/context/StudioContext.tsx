@@ -17,6 +17,7 @@ import type {
   AutoPilotConfig,
   AutoPilotRunLog,
   ComplianceReport,
+  ServerAzJob,
   ExpressRunStatus,
   HealthResponse,
   HotVideoItem,
@@ -165,7 +166,22 @@ interface StudioContextValue {
       privacyStatus?: 'public' | 'unlisted' | 'private';
     },
   ) => Promise<void>;
+  startFullServerAz: (opts: {
+    projectId?: string;
+    url?: string;
+    outputLanguage: OutputLanguage;
+    niche: NicheType;
+    tone: ToneType;
+    targetFormat: AspectRatio;
+    subtitlePreset: SubtitlePreset;
+    autoInsertMemes: boolean;
+    voiceEngine?: TtsEngine;
+    voiceId?: string;
+    autoPublishPlatforms?: Array<'youtube' | 'tiktok'>;
+    privacyStatus?: 'public' | 'unlisted' | 'private';
+  }) => Promise<ServerAzJob | null>;
 
+  activeAzJob: ServerAzJob | null;
   activeExpressStatus: ExpressRunStatus | null;
   activeRenderStatus: RenderStatus | null;
   activeLiveTask: LiveTaskSummary | null;
@@ -230,6 +246,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [autoPilotRunning, setAutoPilotRunning] = useState(false);
 
   const [expressStatuses, setExpressStatuses] = useState<Record<string, ExpressRunStatus>>({});
+  const [activeAzJob, setActiveAzJob] = useState<ServerAzJob | null>(null);
   const [renderStatuses, setRenderStatuses] = useState<Record<string, RenderStatus>>({});
   const [aiReports, setAiReports] = useState<Record<string, AiOptimizationReport>>({});
   const [lastAutoPilotTune, setLastAutoPilotTune] = useState<AutoPilotAiTuneResult | null>(null);
@@ -422,10 +439,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [hRes, pRes, apRes] = await Promise.all([
+      const [hRes, pRes, apRes, jobsRes] = await Promise.all([
         api.health(),
         api.listProjects(),
         api.getAutoPilotConfig(),
+        api.listActiveServerJobs().catch(() => ({ ok: true, jobs: [] as ServerAzJob[] })),
       ]);
       setHealth(hRes);
       setSettings(hRes.settings);
@@ -433,6 +451,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setAutoPilotConfig(apRes.config);
       setAutoPilotLogs(apRes.logs);
       setAutoPilotRunning(apRes.logs.some((l) => l.status === 'running'));
+      if (jobsRes.jobs && jobsRes.jobs.length > 0) {
+        setActiveAzJob(jobsRes.jobs[0]);
+      }
       if (pRes.projects.length > 0) {
         const firstId = pRes.projects[0].id;
         const [detail, rStat, eStat] = await Promise.all([
@@ -874,11 +895,69 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     [stopAllMedia],
   );
 
+  const startFullServerAz = useCallback(
+    async (opts: {
+      projectId?: string;
+      url?: string;
+      outputLanguage: OutputLanguage;
+      niche: NicheType;
+      tone: ToneType;
+      targetFormat: AspectRatio;
+      subtitlePreset: SubtitlePreset;
+      autoInsertMemes: boolean;
+      voiceEngine?: TtsEngine;
+      voiceId?: string;
+      autoPublishPlatforms?: Array<'youtube' | 'tiktok'>;
+      privacyStatus?: 'public' | 'unlisted' | 'private';
+    }) => {
+      stopAllMedia();
+      try {
+        const res = await api.startServerAzJob(opts);
+        setActiveAzJob(res.job);
+        return res.job;
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Không thể khởi động tác vụ A–Z trên Server', 'error');
+        return null;
+      }
+    },
+    [stopAllMedia, notify],
+  );
+
+  // App-level Server A-Z Background Job Polling
+  useEffect(() => {
+    if (!activeAzJob || ['done', 'error'].includes(activeAzJob.stage)) return;
+    const jobId = activeAzJob.jobId;
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.getServerAzJob(jobId);
+        setActiveAzJob(res.job);
+        if (res.project && res.compliance) {
+          updateProjectState(res.project, res.compliance);
+        }
+        if (res.job.stage === 'done') {
+          notify('Video A–Z đã hoàn thiện 100% trên Server!', 'success');
+        } else if (res.job.stage === 'error') {
+          notify(res.job.error || 'Tác vụ A–Z trên Server gặp lỗi', 'error');
+        }
+      } catch {
+        // ignore transient poll while Render container handles load
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeAzJob?.jobId, activeAzJob?.stage, updateProjectState, notify]);
+
   const activeExpressStatus = activeProject ? expressStatuses[activeProject.id] || null : null;
   const activeRenderStatus = activeProject ? renderStatuses[activeProject.id] || null : null;
   const lastAiReport = activeProject ? aiReports[activeProject.id] || null : null;
 
   const activeLiveTask: LiveTaskSummary | null = useMemo(() => {
+    if (activeAzJob && !['done', 'error'].includes(activeAzJob.stage)) {
+      return {
+        label: `Server A–Z: ${activeAzJob.message}`,
+        progress: activeAzJob.progress,
+        targetView: 'express',
+      };
+    }
     const expRunning = Object.values(expressStatuses).find(
       (s) => !['idle', 'done', 'error'].includes(s.stage),
     );
@@ -900,11 +979,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (busy.optimizingAi) return { label: 'AI đang phân tích & tối ưu...', targetView: 'script' };
     if (busy.voicing) return { label: 'Đang thu âm giọng đọc...', targetView: 'voice' };
     if (busy.scripting) return { label: 'AI đang viết kịch bản...', targetView: 'script' };
-    if (busy.importing) return { label: 'Đang tải video về máy...', targetView: 'import' };
+    if (busy.importing) return { label: 'Server đang tải video nguồn...', targetView: 'import' };
     if (busy.scanningHot) return { label: 'Đang quét video hot...', targetView: 'autopilot' };
     if (autoPilotRunning) return { label: 'Auto-Pilot đang chạy...', targetView: 'autopilot' };
     return null;
-  }, [expressStatuses, renderStatuses, busy, autoPilotRunning]);
+  }, [activeAzJob, expressStatuses, renderStatuses, busy, autoPilotRunning]);
 
   const value: StudioContextValue = {
     darkMode,
@@ -945,6 +1024,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     lastAutoPilotTune,
     startRenderForActive,
     startExpressForProject,
+    startFullServerAz,
+    activeAzJob,
     activeExpressStatus,
     activeRenderStatus,
     activeLiveTask,

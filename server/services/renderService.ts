@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getProjectDir, toMediaUrl } from '../store.js';
+import { getProjectDir, IS_CONSTRAINED_CLOUD, toMediaUrl } from '../store.js';
 import type { MemePosition, Project, SceneItem, SubtitlePreset } from '../types.js';
 import { ensureBuiltinBgm } from './bgmService.js';
 import {
@@ -122,18 +122,20 @@ function buildSubtitleStyleLine(
   preset: SubtitlePreset,
   fontSize: number,
   marginV: number,
+  marginLR: number,
 ): string {
+  const s = (n: number) => Math.max(1, Math.round(n * (fontSize / 46)));
   // Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
   switch (preset) {
     case 'viral_bold':
-      return `Style: Subtitle,${ASS_FONT},${Math.round(fontSize * 1.12)},&H0000EAFF,&H000000FF,&H00000000,&HCC000000,-1,0,0,0,100,100,0.4,0,1,4.5,2,2,52,52,${marginV},1`;
+      return `Style: Subtitle,${ASS_FONT},${Math.round(fontSize * 1.12)},&H0000EAFF,&H000000FF,&H00000000,&HCC000000,-1,0,0,0,100,100,0.4,0,1,${Math.max(2, s(4.5))},2,2,${marginLR},${marginLR},${marginV},1`;
     case 'cinematic':
-      return `Style: Subtitle,${ASS_FONT},${Math.round(fontSize * 0.94)},&H00F2F2F7,&H000000FF,&H80000000,&H00000000,0,0,0,0,100,100,0.8,0,1,2.2,2,2,64,64,${marginV},1`;
+      return `Style: Subtitle,${ASS_FONT},${Math.round(fontSize * 0.94)},&H00F2F2F7,&H000000FF,&H80000000,&H00000000,0,0,0,0,100,100,0.8,0,1,${Math.max(1.5, s(2.2))},2,2,${Math.round(marginLR * 1.15)},${Math.round(marginLR * 1.15)},${marginV},1`;
     case 'neon_pop':
-      return `Style: Subtitle,${ASS_FONT},${Math.round(fontSize * 1.08)},&H0066FF88,&H000000FF,&H00201028,&HC8100A18,-1,0,0,0,100,100,0.5,0,3,13,0,2,52,52,${marginV},1`;
+      return `Style: Subtitle,${ASS_FONT},${Math.round(fontSize * 1.08)},&H0066FF88,&H000000FF,&H00201028,&HC8100A18,-1,0,0,0,100,100,0.5,0,3,${Math.max(6, s(12))},0,2,${marginLR},${marginLR},${marginV},1`;
     case 'apple_glass':
     default:
-      return `Style: Subtitle,${ASS_FONT},${fontSize},&H00FFFFFF,&H000000FF,&H35000000,&H9E141416,-1,0,0,0,100,100,0.4,0,3,12,0,2,56,56,${marginV},1`;
+      return `Style: Subtitle,${ASS_FONT},${fontSize},&H00FFFFFF,&H000000FF,&H35000000,&H9E141416,-1,0,0,0,100,100,0.4,0,3,${Math.max(6, s(11))},0,2,${marginLR},${marginLR},${marginV},1`;
   }
 }
 
@@ -159,13 +161,15 @@ function buildAssAndSrt(
   totalDur: number,
 ): { assContent: string; srtContent: string } {
   const isVertical = height > width;
+  const scaleRatio = width / (isVertical ? 1080 : 1920);
   const subScale = project.visualConfig.subtitleScale || 1;
-  const subFontSize = Math.round((isVertical ? 46 : 42) * subScale);
-  const headlineFontSize = isVertical ? 44 : 38;
-  const pillFontSize = isVertical ? 30 : 26;
-  const memeFontSize = isVertical ? 40 : 34;
+  const subFontSize = Math.round((isVertical ? 46 : 42) * subScale * scaleRatio);
+  const headlineFontSize = Math.round((isVertical ? 44 : 38) * scaleRatio);
+  const pillFontSize = Math.round((isVertical ? 30 : 26) * scaleRatio);
+  const memeFontSize = Math.round((isVertical ? 40 : 34) * scaleRatio);
   const subOffset = project.proRender?.subtitleMarginOffset ?? 0;
-  const subMarginV = Math.max(24, (isVertical ? 235 : 58) + subOffset);
+  const subMarginV = Math.max(18, Math.round(((isVertical ? 235 : 58) + subOffset) * scaleRatio));
+  const subMarginLR = Math.round(52 * scaleRatio);
   const maxChars = isVertical ? 28 : 50;
   const preset = project.proRender?.subtitlePreset || 'apple_glass';
 
@@ -179,10 +183,10 @@ WrapStyle: 1
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-${buildSubtitleStyleLine(preset, subFontSize, subMarginV)}
-Style: Headline,${ASS_FONT},${headlineFontSize},&H00FFFFFF,&H000000FF,&H40000000,&H880F0F12,-1,0,0,0,100,100,0.5,0,3,14,0,8,48,48,${isVertical ? 168 : 72},1
-Style: TopPill,${ASS_FONT},${pillFontSize},&H00F5F5F7,&H000000FF,&H00000000,&H8A000000,-1,0,0,0,100,100,0.6,0,3,10,0,8,40,40,${isVertical ? 88 : 24},1
-Style: MemeBadge,${ASS_FONT},${memeFontSize},&H0000E5FF,&H000000FF,&H00000000,&HC4101016,-1,0,0,0,100,100,0.5,0,3,14,0,9,44,44,${isVertical ? 280 : 120},1
+${buildSubtitleStyleLine(preset, subFontSize, subMarginV, subMarginLR)}
+Style: Headline,${ASS_FONT},${headlineFontSize},&H00FFFFFF,&H000000FF,&H40000000,&H880F0F12,-1,0,0,0,100,100,0.5,0,3,${Math.max(6, Math.round(12 * scaleRatio))},0,8,${Math.round(48 * scaleRatio)},${Math.round(48 * scaleRatio)},${Math.round((isVertical ? 168 : 72) * scaleRatio)},1
+Style: TopPill,${ASS_FONT},${pillFontSize},&H00F5F5F7,&H000000FF,&H00000000,&H8A000000,-1,0,0,0,100,100,0.6,0,3,${Math.max(5, Math.round(9 * scaleRatio))},0,8,${Math.round(40 * scaleRatio)},${Math.round(40 * scaleRatio)},${Math.round((isVertical ? 88 : 24) * scaleRatio)},1
+Style: MemeBadge,${ASS_FONT},${memeFontSize},&H0000E5FF,&H000000FF,&H00000000,&HC4101016,-1,0,0,0,100,100,0.5,0,3,${Math.max(6, Math.round(12 * scaleRatio))},0,9,${Math.round(44 * scaleRatio)},${Math.round(44 * scaleRatio)},${Math.round((isVertical ? 280 : 120) * scaleRatio)},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -256,21 +260,46 @@ function parseTimecodeToSec(tc: string): number {
   return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
 }
 
-function overlayCoords(pos: MemePosition | undefined, isVertical: boolean): string {
+function overlayCoords(pos: MemePosition | undefined, isVertical: boolean, scaleRatio = 1): string {
+  const m = Math.round(44 * scaleRatio);
+  const yTop = Math.round(220 * scaleRatio);
+  const yBot = Math.round(340 * scaleRatio);
+  const mH = Math.round(56 * scaleRatio);
+  const yTopH = Math.round(96 * scaleRatio);
+  const yBotH = Math.round(140 * scaleRatio);
   switch (pos) {
     case 'top_left':
-      return isVertical ? '44:220' : '56:96';
+      return isVertical ? `${m}:${yTop}` : `${mH}:${yTopH}`;
     case 'bottom_right':
-      return isVertical ? 'W-w-44:H-h-340' : 'W-w-56:H-h-140';
+      return isVertical ? `W-w-${m}:H-h-${yBot}` : `W-w-${mH}:H-h-${yBotH}`;
     case 'center_pop':
       return '(W-w)/2:(H-h)/2';
     case 'top_right':
     default:
-      return isVertical ? 'W-w-44:220' : 'W-w-56:96';
+      return isVertical ? `W-w-${m}:${yTop}` : `W-w-${mH}:${yTopH}`;
   }
 }
 
+let renderQueue: Promise<unknown> = Promise.resolve();
+
 export async function renderFinalVideo(project: Project): Promise<{
+  finalRenderPath: string;
+  finalRenderUrl: string;
+  srtPath: string;
+  srtUrl: string;
+}> {
+  if (!IS_CONSTRAINED_CLOUD) {
+    return renderFinalVideoInternal(project);
+  }
+  const run = renderQueue.then(
+    () => renderFinalVideoInternal(project),
+    () => renderFinalVideoInternal(project),
+  );
+  renderQueue = run.catch(() => {});
+  return run;
+}
+
+async function renderFinalVideoInternal(project: Project): Promise<{
   finalRenderPath: string;
   finalRenderUrl: string;
   srtPath: string;
@@ -290,10 +319,26 @@ export async function renderFinalVideo(project: Project): Promise<{
   const workDir = path.join(projectDir, 'render');
   fs.mkdirSync(workDir, { recursive: true });
 
-  const isVertical = project.visualConfig.aspectRatio === '9:16';
-  const W = isVertical ? 1080 : 1920;
-  const H = isVertical ? 1920 : 1080;
-  const fps = project.proRender?.fps || 30;
+  try {
+    const isVertical = project.visualConfig.aspectRatio === '9:16';
+    const W = isVertical
+      ? IS_CONSTRAINED_CLOUD
+        ? 720
+        : 1080
+      : IS_CONSTRAINED_CLOUD
+        ? 1280
+        : 1920;
+    const H = isVertical
+      ? IS_CONSTRAINED_CLOUD
+        ? 1280
+        : 1920
+      : IS_CONSTRAINED_CLOUD
+        ? 720
+        : 1080;
+    const scaleRatio = W / (isVertical ? 1080 : 1920);
+    const fps = IS_CONSTRAINED_CLOUD
+      ? Math.min(24, project.proRender?.fps || 24)
+      : project.proRender?.fps || 30;
 
   setRenderStatus({
     projectId: project.id,
@@ -376,12 +421,14 @@ export async function renderFinalVideo(project: Project): Promise<{
       `,trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,fps=${fps},setsar=1${mirrorFilter}`;
 
     if (project.visualConfig.editorialFrame) {
-      const fgW = isVertical ? 980 : 1620;
-      const fgH = isVertical ? 1320 : 820;
-      const fgYOffset = isVertical ? -35 : -10;
+      const fgW = Math.round(((isVertical ? 980 : 1620) * scaleRatio) / 2) * 2;
+      const fgH = Math.round(((isVertical ? 1320 : 820) * scaleRatio) / 2) * 2;
+      const fgYOffset = Math.round((isVertical ? -35 : -10) * scaleRatio);
+      const blurW = Math.max(160, Math.round(W / 4 / 2) * 2);
+      const blurH = Math.max(160, Math.round(H / 4 / 2) * 2);
       sceneVisualChain +=
         `,split=2[bg_raw_${idx}][fg_raw_${idx}];` +
-        `[bg_raw_${idx}]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},gblur=sigma=28,eq=brightness=-0.16:saturation=1.15[bg_${idx}];` +
+        `[bg_raw_${idx}]scale=${blurW}:${blurH}:force_original_aspect_ratio=increase,crop=${blurW}:${blurH},boxblur=8:1,scale=${W}:${H}:flags=fast_bilinear,eq=brightness=-0.16:saturation=1.15[bg_${idx}];` +
         `[fg_raw_${idx}]scale=${fgW}:${fgH}:force_original_aspect_ratio=decrease,eq=brightness=${bright.toFixed(2)}:contrast=${contrast.toFixed(2)}:saturation=${sat.toFixed(2)}${vignetteStr}[fg_${idx}];` +
         `[bg_${idx}][fg_${idx}]overlay=(W-w)/2:(H-h)/2+(${fgYOffset})[v_${idx}]`;
     } else {
@@ -443,11 +490,11 @@ export async function renderFinalVideo(project: Project): Promise<{
     }
   }
 
-  const memeW = isVertical ? 230 : 280;
+  const memeW = Math.round((isVertical ? 230 : 280) * scaleRatio);
   memeStickers.forEach((m, mi) => {
     const scaledLabel = `m_scaled_${mi}`;
     const outLabel = `v_meme_${mi}`;
-    const coords = overlayCoords(m.pos, isVertical);
+    const coords = overlayCoords(m.pos, isVertical, scaleRatio);
     filterSteps.push(
       `[${m.inputIdx}:v]scale=${memeW}:-1:force_original_aspect_ratio=decrease[${scaledLabel}]`,
     );
@@ -525,8 +572,10 @@ export async function renderFinalVideo(project: Project): Promise<{
   fs.writeFileSync(filterScriptPath, filterSteps.join(';\n'), 'utf8');
 
   const encoder = await resolveBestEncoder(project.proRender?.encoder || 'auto');
-  const crf = project.proRender?.crf ?? 20;
-  const preset = project.proRender?.preset || 'veryfast';
+  const crf = IS_CONSTRAINED_CLOUD
+    ? Math.max(23, project.proRender?.crf ?? 24)
+    : project.proRender?.crf ?? 20;
+  const preset = IS_CONSTRAINED_CLOUD ? 'ultrafast' : project.proRender?.preset || 'veryfast';
 
   let encoderArgs: string[];
   if (encoder === 'h264_nvenc') {
@@ -536,7 +585,24 @@ export async function renderFinalVideo(project: Project): Promise<{
   } else if (encoder === 'h264_amf') {
     encoderArgs = ['-c:v', 'h264_amf', '-quality', 'speed'];
   } else {
-    encoderArgs = ['-c:v', 'libx264', '-preset', preset, '-crf', String(crf), '-threads', '0'];
+    encoderArgs = IS_CONSTRAINED_CLOUD
+      ? [
+          '-c:v',
+          'libx264',
+          '-preset',
+          preset,
+          '-crf',
+          String(crf),
+          '-threads',
+          '1',
+          '-filter_threads',
+          '1',
+          '-filter_complex_threads',
+          '1',
+          '-x264-params',
+          'rc-lookahead=10:ref=1:bframes=0',
+        ]
+      : ['-c:v', 'libx264', '-preset', preset, '-crf', String(crf), '-threads', '0'];
   }
 
   const finalRenderPath = path.join(projectDir, 'final_render.mp4');
@@ -622,4 +688,11 @@ export async function renderFinalVideo(project: Project): Promise<{
     srtPath,
     srtUrl,
   };
+  } finally {
+    try {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
 }
