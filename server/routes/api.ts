@@ -1,0 +1,963 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { GoogleGenAI } from '@google/genai';
+import express from 'express';
+import multer from 'multer';
+import { v4 as uuid } from 'uuid';
+import {
+  DEFAULT_PRO_AUDIO,
+  DEFAULT_PRO_RENDER,
+  deleteProject,
+  getAutoPilotConfig,
+  getProject,
+  getProjectDir,
+  getPublicSettings,
+  getSettings,
+  listAutoPilotLogs,
+  listProjects,
+  listPublishJobs,
+  toMediaUrl,
+  updateAutoPilotConfig,
+  UPLOADS_DIR,
+  updateSettings,
+  upsertProject,
+  upsertPublishJob,
+} from '../store.js';
+import type {
+  AspectRatio,
+  BgmPresetId,
+  NicheType,
+  OutputLanguage,
+  Project,
+  SourceRegion,
+  ToneType,
+} from '../types.js';
+import {
+  discoverHotVideos,
+  getExpressStatus,
+  runAutoPilotCycle,
+  runExpressPipeline,
+} from '../services/autopilotService.js';
+import { ensureBuiltinBgm, generateLyriaBgm, listBgmPresets } from '../services/bgmService.js';
+import { applyComplianceAutoFix, evaluateCompliance } from '../services/complianceService.js';
+import {
+  checkSystemCapabilities,
+  detectAvailableEncoders,
+  fetchChineseVideo,
+  generateSampleVideo,
+  probeMedia,
+} from '../services/mediaService.js';
+import {
+  deleteMemeById,
+  getAllMemes,
+  getMemeReactionPresets,
+  saveUploadedMeme,
+  SFX_PRESETS,
+} from '../services/memeService.js';
+import { getRenderStatus, renderFinalVideo } from '../services/renderService.js';
+import { createAndMaybeRunPublishJob, executePublishJob } from '../services/schedulerService.js';
+import {
+  aiTuneAutoPilotConfig,
+  generateReviewScript,
+  generateViralSeoForProject,
+  humanizeNarrationLine,
+  LANGUAGE_META,
+  optimizeProjectWithAi,
+} from '../services/scriptService.js';
+import { disconnectTiktok, getTiktokAuthUrl, handleTiktokCallback } from '../services/tiktokService.js';
+import { generateProjectVoiceover, VOICE_CATALOG } from '../services/ttsService.js';
+import { disconnectYoutube, getYoutubeAuthUrl, handleYoutubeCallback } from '../services/youtubeService.js';
+
+const upload = multer({
+  dest: UPLOADS_DIR,
+  limits: { fileSize: 1024 * 1024 * 1024 },
+});
+
+function createProjectRecord(params: {
+  id: string;
+  title: string;
+  platform: string;
+  sourceRegion?: SourceRegion;
+  sourceUrl: string;
+  uploader?: string;
+  sourcePath: string;
+  mediaInfo: Project['mediaInfo'];
+  targetFormat?: AspectRatio;
+  outputLanguage?: OutputLanguage;
+}): Project {
+  const now = new Date().toISOString();
+  const inferredFormat: AspectRatio =
+    params.targetFormat || (params.mediaInfo.height >= params.mediaInfo.width ? '9:16' : '16:9');
+  const lang: OutputLanguage = params.outputLanguage || 'vi-VN';
+  const hasGemini = Boolean(getSettings().geminiApiKey?.trim());
+
+  return {
+    id: params.id,
+    title: params.title,
+    platform: params.platform,
+    sourceRegion: params.sourceRegion || 'GLOBAL',
+    sourceUrl: params.sourceUrl,
+    uploader: params.uploader,
+    sourcePath: params.sourcePath,
+    sourceUrlPath: `${toMediaUrl(params.sourcePath)}?t=${Date.now()}`,
+    mediaInfo: params.mediaInfo,
+    outputLanguage: lang,
+    niche: 'gadget',
+    tone: 'friendly',
+    targetFormat: inferredFormat,
+    scenes: [],
+    seo: {
+      youtubeTitle: params.title,
+      youtubeDescription: '',
+      youtubeTags: ['review', 'đánh giá chi tiết'],
+      tiktokCaption: params.title,
+      tiktokHashtags: ['#review', '#trending', '#fyp'],
+      detectedChineseContext: '',
+    },
+    voiceConfig: {
+      engine: hasGemini ? 'gemini' : 'edge',
+      voiceId: hasGemini ? 'Sulafat' : LANGUAGE_META[lang]?.defaultEdgeVoice || 'vi-VN-HoaiMyNeural',
+      voiceLabel: hasGemini ? 'Sulafat — Ấm áp, Tự nhiên' : 'Hoài My (Tiếng Việt)',
+      stylePrompt:
+        'Speak in natural, warm, conversational cadence like a top human video reviewer. Never robotic.',
+      rate: '+0%',
+      pitch: '+0Hz',
+      vocalMastering: true,
+    },
+    mixConfig: {
+      voiceVolume: 1.0,
+      bgmPreset: 'apple-minimal',
+      bgmLabel: 'Apple Minimal Pad',
+      bgmIsRoyaltyFree: true,
+      bgmVolume: 0.14,
+      originalAudioVolume: 0,
+      autoDucking: true,
+    },
+    visualConfig: {
+      aspectRatio: inferredFormat,
+      editorialFrame: true,
+      burnSubtitles: true,
+      showTopPill: true,
+      showSceneHeadline: true,
+      subtleMirror: false,
+      channelName: 'Lumina Review',
+      reviewBadge: 'Phân Tích Độc Lập',
+      subtitleScale: 1,
+    },
+    proRender: { ...DEFAULT_PRO_RENDER },
+    proAudio: { ...DEFAULT_PRO_AUDIO },
+    complianceConfig: {
+      discloseSyntheticMedia: true,
+      creatorNotes: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function enrichProject(project: Project) {
+  return {
+    project,
+    compliance: evaluateCompliance(project),
+  };
+}
+
+export function createApiRouter() {
+  const router = express.Router();
+
+  router.get('/health', async (_req, res) => {
+    const capabilities = await checkSystemCapabilities();
+    res.json({
+      ok: true,
+      capabilities,
+      settings: getPublicSettings(),
+      projectCount: listProjects().length,
+      languages: LANGUAGE_META,
+    });
+  });
+
+  router.get('/capabilities/encoders', async (_req, res) => {
+    const encoders = await detectAvailableEncoders();
+    res.json({ ok: true, encoders });
+  });
+
+  // Safe public CDN thumbnail proxy (solves Bilibili Referer hotlink 403 in browser)
+  router.get('/proxy/thumb', async (req, res) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl) {
+      res.status(400).end();
+      return;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      const allowed =
+        parsed.protocol === 'https:' &&
+        (parsed.hostname.endsWith('hdslb.com') ||
+          parsed.hostname.endsWith('ytimg.com') ||
+          parsed.hostname.endsWith('ggpht.com'));
+      if (!allowed) {
+        res.status(403).end();
+        return;
+      }
+      const upstream = await fetch(rawUrl, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+          Referer: parsed.hostname.endsWith('hdslb.com') ? 'https://www.bilibili.com/' : '',
+        },
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).end();
+        return;
+      }
+      const ctype = upstream.headers.get('content-type') || 'image/jpeg';
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', ctype);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buf);
+    } catch {
+      res.status(404).end();
+    }
+  });
+
+  // Settings
+  router.get('/settings', (_req, res) => {
+    res.json({ ok: true, settings: getPublicSettings() });
+  });
+
+  router.put('/settings', (req, res) => {
+    const body = req.body as Record<string, string | undefined>;
+    const patch: Record<string, string> = {};
+    const fields = [
+      'geminiApiKey',
+      'elevenLabsApiKey',
+      'youtubeClientId',
+      'youtubeClientSecret',
+      'youtubeRedirectUri',
+      'tiktokClientKey',
+      'tiktokClientSecret',
+      'tiktokRedirectUri',
+    ] as const;
+
+    for (const f of fields) {
+      if (typeof body[f] === 'string') {
+        patch[f] = body[f]!.trim();
+      }
+    }
+    updateSettings(patch);
+    res.json({ ok: true, settings: getPublicSettings() });
+  });
+
+  router.post('/settings/test-gemini', async (req, res) => {
+    try {
+      const candidateKey =
+        (req.body?.geminiApiKey as string | undefined)?.trim() || getSettings().geminiApiKey?.trim();
+      if (!candidateKey) {
+        res.status(400).json({ ok: false, message: 'Vui lòng nhập Gemini API Key trước khi kiểm tra.' });
+        return;
+      }
+      const ai = new GoogleGenAI({ apiKey: candidateKey });
+      const out = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: 'Reply with a single word: OK',
+      });
+      res.json({
+        ok: true,
+        message: 'Kết nối Gemini API thành công (gemini-4-hydrogen sẵn sàng)!',
+        reply: out.output_text,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: `Kiểm tra Gemini API thất bại: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  });
+
+  // Hot Video Discovery & Auto-Pilot
+  router.post('/discover/hot', async (req, res) => {
+    try {
+      const items = await discoverHotVideos({
+        topics: req.body?.topics,
+        regions: req.body?.regions,
+        keywords: req.body?.keywords,
+        durationFilter: req.body?.durationFilter,
+        limit: req.body?.limit || 12,
+      });
+      res.json({ ok: true, items });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/autopilot/config', (_req, res) => {
+    res.json({ ok: true, config: getAutoPilotConfig(), logs: listAutoPilotLogs() });
+  });
+
+  router.put('/autopilot/config', (req, res) => {
+    const updated = updateAutoPilotConfig(req.body || {});
+    res.json({ ok: true, config: updated });
+  });
+
+  router.post('/autopilot/run', async (_req, res) => {
+    runAutoPilotCycle(true).catch((err) => console.error('[AutoPilot Error]', err));
+    res.json({ ok: true, started: true, logs: listAutoPilotLogs() });
+  });
+
+  router.get('/autopilot/logs', (_req, res) => {
+    res.json({ ok: true, logs: listAutoPilotLogs(), config: getAutoPilotConfig() });
+  });
+
+  router.post('/autopilot/ai-tune', async (req, res) => {
+    try {
+      const merged = { ...getAutoPilotConfig(), ...(req.body || {}) };
+      const result = await aiTuneAutoPilotConfig(merged);
+      const saved = updateAutoPilotConfig(result.config);
+      res.json({
+        ok: true,
+        config: saved,
+        changes: result.changes,
+        usedAi: result.usedAi,
+        summary: result.summary,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Memes & SFX
+  router.get('/memes', (req, res) => {
+    const lang = (req.query.lang as OutputLanguage) || 'vi-VN';
+    res.json({
+      ok: true,
+      memes: getAllMemes(),
+      reactionPresets: getMemeReactionPresets(lang),
+      sfxPresets: SFX_PRESETS,
+    });
+  });
+
+  router.post('/memes/upload', upload.single('image'), (req, res) => {
+    if (!req.file) {
+      res.status(400).json({ ok: false, message: 'Thiếu file ảnh meme (PNG/JPG/WebP).' });
+      return;
+    }
+    const asset = saveUploadedMeme(
+      req.file.path,
+      req.file.originalname,
+      req.body?.label as string | undefined,
+    );
+    res.json({ ok: true, meme: asset });
+  });
+
+  router.delete('/memes/:id', (req, res) => {
+    const ok = deleteMemeById(req.params.id);
+    res.json({ ok });
+  });
+
+  // Projects
+  router.get('/projects', (_req, res) => {
+    const items = listProjects().map((p) => ({
+      ...p,
+      complianceScore: evaluateCompliance(p).score,
+    }));
+    res.json({ ok: true, projects: items });
+  });
+
+  router.get('/projects/:id', (req, res) => {
+    const p = getProject(req.params.id);
+    if (!p) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+      return;
+    }
+    res.json({ ok: true, ...enrichProject(p) });
+  });
+
+  router.patch('/projects/:id', (req, res) => {
+    const existing = getProject(req.params.id);
+    if (!existing) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+      return;
+    }
+    const patch = req.body as Partial<Project>;
+    const updated: Project = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      mediaInfo: existing.mediaInfo,
+      sourcePath: existing.sourcePath,
+      sourceUrlPath: existing.sourceUrlPath,
+      voiceConfig: { ...existing.voiceConfig, ...(patch.voiceConfig || {}) },
+      mixConfig: { ...existing.mixConfig, ...(patch.mixConfig || {}) },
+      visualConfig: { ...existing.visualConfig, ...(patch.visualConfig || {}) },
+      proRender: { ...existing.proRender, ...(patch.proRender || {}) },
+      proAudio: { ...existing.proAudio, ...(patch.proAudio || {}) },
+      complianceConfig: { ...existing.complianceConfig, ...(patch.complianceConfig || {}) },
+      seo: { ...existing.seo, ...(patch.seo || {}) },
+    };
+    const saved = upsertProject(updated);
+    res.json({ ok: true, ...enrichProject(saved) });
+  });
+
+  router.delete('/projects/:id', (req, res) => {
+    const removed = deleteProject(req.params.id);
+    res.json({ ok: removed });
+  });
+
+  // Clean sample clip starter (zero dev/demo wording)
+  router.post('/projects/demo', async (req, res) => {
+    try {
+      const format: AspectRatio = req.body?.format === '16:9' ? '16:9' : '9:16';
+      const id = uuid();
+      const projDir = getProjectDir(id);
+      const sourcePath = path.join(projDir, 'source.mp4');
+      const mediaInfo = await generateSampleVideo(sourcePath, format);
+      const proj = createProjectRecord({
+        id,
+        title: 'Đánh Giá Thiết Bị Công Nghệ Mới',
+        platform: 'studio',
+        sourceRegion: 'GLOBAL',
+        sourceUrl: '',
+        uploader: 'Lumina Studio',
+        sourcePath,
+        mediaInfo,
+        targetFormat: format,
+      });
+      const saved = upsertProject(proj);
+      res.json({ ok: true, ...enrichProject(saved) });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Global URL Import
+  router.post('/projects/import-url', upload.single('cookies'), async (req, res) => {
+    const url = (req.body?.url as string | undefined)?.trim();
+    if (!url) {
+      res.status(400).json({ ok: false, message: 'Vui lòng dán đường dẫn video.' });
+      return;
+    }
+    const id = uuid();
+    const projDir = getProjectDir(id);
+    try {
+      const cookiesPath = req.file?.path;
+      const fetched = await fetchChineseVideo(url, projDir, cookiesPath);
+      if (cookiesPath && fs.existsSync(cookiesPath)) {
+        fs.unlinkSync(cookiesPath);
+      }
+      const mediaInfo = await probeMedia(fetched.filepath);
+      const proj = createProjectRecord({
+        id,
+        title: fetched.title,
+        platform: fetched.platform,
+        sourceRegion: fetched.region,
+        sourceUrl: url,
+        uploader: fetched.uploader,
+        sourcePath: fetched.filepath,
+        mediaInfo,
+      });
+      const saved = upsertProject(proj);
+      res.json({ ok: true, ...enrichProject(saved) });
+    } catch (err) {
+      if (fs.existsSync(projDir)) {
+        fs.rmSync(projDir, { recursive: true, force: true });
+      }
+      const e = err as Error & { code?: string };
+      res.status(400).json({
+        ok: false,
+        code: e.code || 'IMPORT_ERROR',
+        message: e.message,
+      });
+    }
+  });
+
+  // Upload local video MP4/MOV
+  router.post('/projects/upload', upload.single('video'), async (req, res) => {
+    if (!req.file) {
+      res.status(400).json({ ok: false, message: 'Không nhận được file video upload.' });
+      return;
+    }
+    const id = uuid();
+    const projDir = getProjectDir(id);
+    try {
+      const ext = path.extname(req.file.originalname || '.mp4') || '.mp4';
+      const targetPath = path.join(projDir, `source${ext}`);
+      fs.renameSync(req.file.path, targetPath);
+      const mediaInfo = await probeMedia(targetPath);
+      const baseTitle = path.basename(req.file.originalname || 'Video Tải Lên', ext);
+      const proj = createProjectRecord({
+        id,
+        title: baseTitle,
+        platform: 'upload',
+        sourceRegion: 'GLOBAL',
+        sourceUrl: '',
+        uploader: 'Tệp cục bộ',
+        sourcePath: targetPath,
+        mediaInfo,
+      });
+      const saved = upsertProject(proj);
+      res.json({ ok: true, ...enrichProject(saved) });
+    } catch (err) {
+      if (fs.existsSync(projDir)) {
+        fs.rmSync(projDir, { recursive: true, force: true });
+      }
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Express 1-Click Pipeline
+  router.post('/projects/:id/express-run', (req, res) => {
+    const proj = getProject(req.params.id);
+    if (!proj) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+      return;
+    }
+    runExpressPipeline(proj.id, req.body || {}).catch((err) =>
+      console.error('[Express Error]', err),
+    );
+    res.json({ ok: true, started: true, status: getExpressStatus(proj.id) });
+  });
+
+  router.get('/projects/:id/express-status', (req, res) => {
+    const status = getExpressStatus(req.params.id);
+    const proj = getProject(req.params.id);
+    res.json({
+      ok: true,
+      expressStatus: status,
+      ...(proj ? enrichProject(proj) : {}),
+    });
+  });
+
+  // Script & Viral SEO
+  router.post('/projects/:id/script/generate', async (req, res) => {
+    try {
+      const proj = getProject(req.params.id);
+      if (!proj) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+        return;
+      }
+      const niche = (req.body?.niche as NicheType) || proj.niche;
+      const tone = (req.body?.tone as ToneType) || proj.tone;
+      const targetFormat = (req.body?.targetFormat as AspectRatio) || proj.targetFormat;
+      const outputLanguage = (req.body?.outputLanguage as OutputLanguage) || proj.outputLanguage;
+      const customAngle = (req.body?.customAngle as string | undefined) || '';
+      const useVocalTags = req.body?.useVocalTags !== false;
+      const autoInsertMemes = req.body?.autoInsertMemes !== false;
+
+      const result = await generateReviewScript(proj, {
+        niche,
+        tone,
+        targetFormat,
+        outputLanguage,
+        customAngle,
+        useVocalTags,
+        autoInsertMemes,
+      });
+
+      const saved = upsertProject({
+        ...proj,
+        title: result.projectTitle || proj.title,
+        outputLanguage,
+        niche,
+        tone,
+        targetFormat,
+        visualConfig: { ...proj.visualConfig, aspectRatio: targetFormat },
+        scenes: result.scenes,
+        seo: result.seo,
+      });
+
+      res.json({
+        ok: true,
+        usedAi: result.usedAi,
+        modelUsed: result.modelUsed,
+        ...enrichProject(saved),
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/projects/:id/seo/viral', async (req, res) => {
+    try {
+      const proj = getProject(req.params.id);
+      if (!proj) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+        return;
+      }
+      const viralSeo = await generateViralSeoForProject(proj);
+      const saved = upsertProject({ ...proj, seo: viralSeo });
+      res.json({ ok: true, ...enrichProject(saved) });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/script/humanize', async (req, res) => {
+    try {
+      const text = (req.body?.text as string | undefined)?.trim();
+      const tone = (req.body?.tone as ToneType) || 'friendly';
+      const lang = (req.body?.outputLanguage as OutputLanguage) || 'vi-VN';
+      if (!text) {
+        res.status(400).json({ ok: false, message: 'Thiếu nội dung cần làm mượt.' });
+        return;
+      }
+      const out = await humanizeNarrationLine(text, tone, lang);
+      res.json({ ok: true, text: out });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Voices & TTS
+  router.get('/voices', (_req, res) => {
+    res.json({ ok: true, voices: VOICE_CATALOG, languages: LANGUAGE_META });
+  });
+
+  router.post('/projects/:id/tts/generate', async (req, res) => {
+    try {
+      const existing = getProject(req.params.id);
+      if (!existing) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+        return;
+      }
+      const patched = upsertProject({
+        ...existing,
+        outputLanguage: (req.body?.outputLanguage as OutputLanguage) || existing.outputLanguage,
+        voiceConfig: { ...existing.voiceConfig, ...(req.body?.voiceConfig || {}) },
+        proAudio: { ...existing.proAudio, ...(req.body?.proAudio || {}) },
+      });
+
+      const ttsOut = await generateProjectVoiceover(patched);
+      const saved = upsertProject({
+        ...patched,
+        scenes: ttsOut.scenes,
+        fullVoiceoverPath: ttsOut.fullVoiceoverPath,
+        fullVoiceoverUrl: ttsOut.fullVoiceoverUrl,
+        fullVoiceoverDuration: ttsOut.fullVoiceoverDuration,
+      });
+
+      res.json({
+        ok: true,
+        engineUsed: ttsOut.engineUsed,
+        fallbackNotice: ttsOut.fallbackNotice,
+        ...enrichProject(saved),
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // BGM
+  router.get('/bgm/presets', async (_req, res) => {
+    const presets = await listBgmPresets();
+    res.json({ ok: true, presets });
+  });
+
+  router.post('/projects/:id/bgm/select', async (req, res) => {
+    try {
+      const proj = getProject(req.params.id);
+      if (!proj) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+        return;
+      }
+      const presetId = (req.body?.presetId as BgmPresetId) || 'apple-minimal';
+      if (presetId === 'none') {
+        const saved = upsertProject({
+          ...proj,
+          mixConfig: {
+            ...proj.mixConfig,
+            bgmPreset: 'none',
+            bgmLabel: 'Không dùng nhạc nền',
+            bgmPath: undefined,
+            bgmUrl: undefined,
+            bgmIsRoyaltyFree: true,
+          },
+        });
+        res.json({ ok: true, ...enrichProject(saved) });
+        return;
+      }
+
+      if (
+        presetId === 'apple-minimal' ||
+        presetId === 'lofi-chill' ||
+        presetId === 'tech-pulse'
+      ) {
+        const track = await ensureBuiltinBgm(presetId);
+        const saved = upsertProject({
+          ...proj,
+          mixConfig: {
+            ...proj.mixConfig,
+            bgmPreset: presetId,
+            bgmLabel: track.label,
+            bgmPath: track.filePath,
+            bgmUrl: track.url,
+            bgmIsRoyaltyFree: true,
+          },
+        });
+        res.json({ ok: true, ...enrichProject(saved) });
+        return;
+      }
+
+      res.status(400).json({ ok: false, message: 'Preset nhạc nền không hợp lệ.' });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/projects/:id/bgm/lyria', async (req, res) => {
+    try {
+      const proj = getProject(req.params.id);
+      if (!proj) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+        return;
+      }
+      const track = await generateLyriaBgm(getProjectDir(proj.id), req.body?.prompt);
+      const saved = upsertProject({
+        ...proj,
+        mixConfig: {
+          ...proj.mixConfig,
+          bgmPreset: 'lyria-ai',
+          bgmLabel: track.label,
+          bgmPath: track.filePath,
+          bgmUrl: `${track.url}?t=${Date.now()}`,
+          bgmIsRoyaltyFree: true,
+        },
+      });
+      res.json({ ok: true, ...enrichProject(saved) });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/projects/:id/bgm/upload', upload.single('audio'), async (req, res) => {
+    try {
+      const proj = getProject(String(req.params.id));
+      if (!proj || !req.file) {
+        res.status(400).json({ ok: false, message: 'Thiếu dự án hoặc file nhạc nền.' });
+        return;
+      }
+      const ext = path.extname(req.file.originalname || '.mp3') || '.mp3';
+      const target = path.join(getProjectDir(proj.id), `custom_bgm${ext}`);
+      fs.renameSync(req.file.path, target);
+      const saved = upsertProject({
+        ...proj,
+        mixConfig: {
+          ...proj.mixConfig,
+          bgmPreset: 'custom',
+          bgmLabel: req.file.originalname || 'Nhạc nền tải lên',
+          bgmPath: target,
+          bgmUrl: `${toMediaUrl(target)}?t=${Date.now()}`,
+          bgmIsRoyaltyFree: req.body?.royaltyFree !== 'false',
+        },
+      });
+      res.json({ ok: true, ...enrichProject(saved) });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // YPP Compliance
+  router.get('/projects/:id/compliance', (req, res) => {
+    const proj = getProject(req.params.id);
+    if (!proj) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+      return;
+    }
+    res.json({ ok: true, compliance: evaluateCompliance(proj) });
+  });
+
+  router.post('/projects/:id/compliance/autofix', (req, res) => {
+    const proj = getProject(req.params.id);
+    if (!proj) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+      return;
+    }
+    const fixed = upsertProject(applyComplianceAutoFix(proj));
+    res.json({ ok: true, ...enrichProject(fixed) });
+  });
+
+  router.post('/projects/:id/ai-optimize', async (req, res) => {
+    try {
+      const proj = getProject(req.params.id);
+      if (!proj) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+        return;
+      }
+      const result = await optimizeProjectWithAi(proj);
+      const saved = upsertProject(result.project);
+      res.json({ ok: true, ...enrichProject(saved), report: result.report });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Render
+  router.post('/projects/:id/render', async (req, res) => {
+    const proj = getProject(req.params.id);
+    if (!proj) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+      return;
+    }
+    if (!proj.fullVoiceoverPath || !fs.existsSync(proj.fullVoiceoverPath)) {
+      res.status(400).json({
+        ok: false,
+        message: 'Chưa tạo file giọng đọc. Hãy tạo giọng đọc ở Bước 3 trước.',
+      });
+      return;
+    }
+
+    renderFinalVideo(proj)
+      .then((out) => {
+        const latest = getProject(proj.id) || proj;
+        upsertProject({
+          ...latest,
+          finalRenderPath: out.finalRenderPath,
+          finalRenderUrl: out.finalRenderUrl,
+          srtPath: out.srtPath,
+          srtUrl: out.srtUrl,
+          lastRenderedAt: new Date().toISOString(),
+        });
+      })
+      .catch((err) => {
+        console.error('[Render Error]', err);
+      });
+
+    res.json({ ok: true, started: true, status: getRenderStatus(proj.id) });
+  });
+
+  router.get('/projects/:id/render/status', (req, res) => {
+    const status = getRenderStatus(req.params.id);
+    const proj = getProject(req.params.id);
+    res.json({
+      ok: true,
+      renderStatus: status,
+      ...(proj ? enrichProject(proj) : {}),
+    });
+  });
+
+  // OAuth YouTube & TikTok
+  router.get('/auth/youtube/url', async (_req, res) => {
+    try {
+      res.json({ ok: true, url: await getYoutubeAuthUrl() });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/auth/youtube/callback', async (req, res) => {
+    const code = req.query.code as string | undefined;
+    if (!code) {
+      res.status(400).send('Thiếu authorization code từ Google.');
+      return;
+    }
+    try {
+      const info = await handleYoutubeCallback(code);
+      res.send(
+        `<html><body style="font-family:-apple-system,Segoe UI,sans-serif;padding:40px;text-align:center;">
+          <h2>Kết nối YouTube thành công!</h2>
+          <p>Kênh: <strong>${info.channelTitle || 'YouTube Channel'}</strong></p>
+          <p>Bạn có thể đóng cửa sổ này và quay lại Lumina Studio.</p>
+          <script>if(window.opener){window.opener.postMessage({type:'lumina-oauth',platform:'youtube'},'*');}setTimeout(()=>window.close(),1200);</script>
+        </body></html>`,
+      );
+    } catch (err) {
+      res.status(500).send(`Lỗi kết nối YouTube: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  router.post('/auth/youtube/disconnect', (_req, res) => {
+    disconnectYoutube();
+    res.json({ ok: true, settings: getPublicSettings() });
+  });
+
+  router.get('/auth/tiktok/url', (_req, res) => {
+    try {
+      res.json({ ok: true, url: getTiktokAuthUrl() });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/auth/tiktok/callback', async (req, res) => {
+    const code = req.query.code as string | undefined;
+    const state = (req.query.state as string | undefined) || '';
+    if (!code) {
+      res.status(400).send('Thiếu authorization code từ TikTok.');
+      return;
+    }
+    try {
+      const info = await handleTiktokCallback(code, state);
+      res.send(
+        `<html><body style="font-family:-apple-system,Segoe UI,sans-serif;padding:40px;text-align:center;">
+          <h2>Kết nối TikTok thành công!</h2>
+          <p>Tài khoản: <strong>${info.displayName || 'TikTok Creator'}</strong></p>
+          <p>Bạn có thể đóng cửa sổ này và quay lại Lumina Studio.</p>
+          <script>if(window.opener){window.opener.postMessage({type:'lumina-oauth',platform:'tiktok'},'*');}setTimeout(()=>window.close(),1200);</script>
+        </body></html>`,
+      );
+    } catch (err) {
+      res.status(500).send(`Lỗi kết nối TikTok: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  router.post('/auth/tiktok/disconnect', (_req, res) => {
+    disconnectTiktok();
+    res.json({ ok: true, settings: getPublicSettings() });
+  });
+
+  // Publish & Scheduler
+  router.get('/publish/jobs', (_req, res) => {
+    res.json({ ok: true, jobs: listPublishJobs() });
+  });
+
+  router.post('/projects/:id/publish', async (req, res) => {
+    try {
+      const platform = req.body?.platform === 'tiktok' ? 'tiktok' : 'youtube';
+      const mode = req.body?.mode === 'schedule' ? 'schedule' : 'now';
+      const privacyStatus = (['public', 'unlisted', 'private'].includes(req.body?.privacyStatus)
+        ? req.body.privacyStatus
+        : 'private') as 'public' | 'unlisted' | 'private';
+      const scheduledAt = req.body?.scheduledAt as string | undefined;
+      const tiktokMode = req.body?.tiktokMode === 'direct_post' ? 'direct_post' : 'inbox_draft';
+
+      if (mode === 'schedule' && !scheduledAt) {
+        res.status(400).json({ ok: false, message: 'Vui lòng chọn thời gian hẹn giờ đăng.' });
+        return;
+      }
+
+      const job = await createAndMaybeRunPublishJob({
+        projectId: req.params.id,
+        platform,
+        mode,
+        scheduledAt,
+        privacyStatus,
+        tiktokMode,
+      });
+
+      res.json({ ok: job.status !== 'failed', job });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/publish/jobs/:jobId/retry', async (req, res) => {
+    const existing = listPublishJobs().find((j) => j.id === req.params.jobId);
+    if (!existing) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ.' });
+      return;
+    }
+    const updated = await executePublishJob(existing);
+    res.json({ ok: updated.status !== 'failed', job: updated });
+  });
+
+  router.post('/publish/jobs/:jobId/cancel', (req, res) => {
+    const existing = listPublishJobs().find((j) => j.id === req.params.jobId);
+    if (!existing) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ.' });
+      return;
+    }
+    const updated = upsertPublishJob({ ...existing, status: 'cancelled' });
+    res.json({ ok: true, job: updated });
+  });
+
+  return router;
+}

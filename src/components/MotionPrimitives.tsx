@@ -1,0 +1,310 @@
+import { useState, type MouseEvent, type ReactNode } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Check, ChevronDown, Moon, Sun } from 'lucide-react';
+import { LANGUAGE_OPTIONS, type OutputLanguage } from '../types';
+
+export const SPRING_SNAPPY = { type: 'spring' as const, stiffness: 520, damping: 36, mass: 0.8 };
+export const SPRING_SILKY = { type: 'spring' as const, stiffness: 340, damping: 30, mass: 0.9 };
+export const EASE_APPLE = [0.22, 1, 0.36, 1] as const;
+
+interface FluidPageStageProps {
+  viewKey: string;
+  direction: 1 | -1;
+  children: ReactNode;
+}
+
+/**
+ * GPU-composited directional slide+depth stage between main studio views.
+ * Strictly animates transform & opacity so 60fps stays locked on mobile and desktop.
+ */
+export function FluidPageStage({ viewKey, direction, children }: FluidPageStageProps) {
+  return (
+    <AnimatePresence mode="wait" custom={direction} initial={false}>
+      <motion.div
+        key={viewKey}
+        custom={direction}
+        variants={{
+          enter: (dir: 1 | -1) => ({
+            opacity: 0,
+            x: dir * 18,
+            scale: 0.992,
+          }),
+          center: {
+            opacity: 1,
+            x: 0,
+            scale: 1,
+          },
+          exit: (dir: 1 | -1) => ({
+            opacity: 0,
+            x: dir * -14,
+            scale: 0.994,
+          }),
+        }}
+        initial="enter"
+        animate="center"
+        exit="exit"
+        transition={{ duration: 0.21, ease: EASE_APPLE }}
+        style={{ willChange: 'transform, opacity' }}
+        className="w-full min-w-0"
+      >
+        {children}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
+interface SegmentedOption<T extends string> {
+  id: T;
+  label: string;
+  sub?: string;
+  icon?: ReactNode;
+  disabled?: boolean;
+}
+
+interface AnimatedSegmentedControlProps<T extends string> {
+  layoutId: string;
+  options: Array<SegmentedOption<T>>;
+  value: T;
+  onChange: (val: T) => void;
+  columns?: 2 | 3 | 4;
+  size?: 'sm' | 'md';
+}
+
+export function AnimatedSegmentedControl<T extends string>({
+  layoutId,
+  options,
+  value,
+  onChange,
+  columns,
+  size = 'md',
+}: AnimatedSegmentedControlProps<T>) {
+  const colsClass =
+    columns === 4
+      ? 'grid-cols-2 sm:grid-cols-4'
+      : columns === 3
+        ? 'grid-cols-1 sm:grid-cols-3'
+        : columns === 2
+          ? 'grid-cols-2'
+          : `grid-cols-2 sm:grid-cols-${Math.min(4, options.length)}`;
+
+  return (
+    <div
+      className={`grid ${colsClass} gap-1 p-1 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-hairline)] w-full min-w-0`}
+    >
+      {options.map((opt) => {
+        const active = opt.id === value;
+        return (
+          <motion.button
+            key={opt.id}
+            type="button"
+            disabled={opt.disabled}
+            whileTap={opt.disabled ? undefined : { scale: 0.97 }}
+            onClick={() => onChange(opt.id)}
+            className={`relative rounded-xl ${
+              size === 'sm' ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-2 text-xs'
+            } font-semibold transition-colors min-w-0 flex flex-col items-center justify-center text-center leading-snug ${
+              opt.disabled
+                ? 'opacity-40 cursor-not-allowed text-[var(--text-tertiary)]'
+                : active
+                  ? 'text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {active && (
+              <motion.span
+                layoutId={layoutId}
+                transition={SPRING_SNAPPY}
+                className="absolute inset-0 rounded-xl bg-[var(--bg-surface)] shadow-sm border border-[var(--border-hairline)]"
+              />
+            )}
+            <span className="relative z-10 flex items-center justify-center gap-1.5 w-full min-w-0 flex-wrap">
+              {opt.icon}
+              <span className="break-words">{opt.label}</span>
+            </span>
+            {opt.sub && (
+              <span className="relative z-10 text-[10px] font-normal text-[var(--text-secondary)] leading-tight mt-0.5 break-words">
+                {opt.sub}
+              </span>
+            )}
+          </motion.button>
+        );
+      })}
+    </div>
+  );
+}
+
+interface LiquidOptionChipProps {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  accent?: 'blue' | 'amber' | 'green';
+  disabled?: boolean;
+  className?: string;
+}
+
+export function LiquidOptionChip({
+  active,
+  onClick,
+  children,
+  accent = 'blue',
+  disabled = false,
+  className = '',
+}: LiquidOptionChipProps) {
+  const activeStyle =
+    accent === 'amber'
+      ? 'bg-[var(--accent-amber)] text-white border-transparent shadow-sm'
+      : accent === 'green'
+        ? 'bg-[var(--accent-green)] text-white border-transparent shadow-sm'
+        : 'bg-[var(--accent-blue)] text-white border-transparent shadow-sm';
+
+  return (
+    <motion.button
+      type="button"
+      disabled={disabled}
+      whileHover={disabled ? undefined : { y: -1.5 }}
+      whileTap={disabled ? undefined : { scale: 0.95 }}
+      transition={SPRING_SNAPPY}
+      onClick={onClick}
+      className={`px-3.5 py-2 rounded-full text-xs font-medium border min-h-[38px] inline-flex items-center gap-1.5 transition-colors leading-snug ${
+        active
+          ? activeStyle
+          : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
+      } ${disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'} ${className}`}
+    >
+      <AnimatePresence initial={false}>
+        {active && (
+          <motion.span
+            initial={{ scale: 0, width: 0, opacity: 0 }}
+            animate={{ scale: 1, width: 'auto', opacity: 1 }}
+            exit={{ scale: 0, width: 0, opacity: 0 }}
+            transition={SPRING_SNAPPY}
+            className="inline-flex items-center overflow-hidden shrink-0"
+          >
+            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+          </motion.span>
+        )}
+      </AnimatePresence>
+      <span className="flex items-center gap-1.5 flex-wrap text-left">{children}</span>
+    </motion.button>
+  );
+}
+
+interface VisualLanguagePickerProps {
+  value: OutputLanguage;
+  onChange: (lang: OutputLanguage) => void;
+  compact?: boolean;
+}
+
+export function VisualLanguagePicker({
+  value,
+  onChange,
+  compact = false,
+}: VisualLanguagePickerProps) {
+  const [expanded, setExpanded] = useState(false);
+  const primaryCodes: OutputLanguage[] = ['vi-VN', 'en-US', 'en-GB', 'zh-CN', 'ja-JP', 'ko-KR'];
+  const selectedIsSecondary = !primaryCodes.includes(value);
+  const visibleItems =
+    expanded || selectedIsSecondary
+      ? LANGUAGE_OPTIONS
+      : LANGUAGE_OPTIONS.filter((l) => primaryCodes.includes(l.code));
+
+  return (
+    <div className="space-y-2 w-full min-w-0">
+      <div className="flex flex-wrap gap-1.5">
+        {visibleItems.map((lang) => {
+          const active = lang.code === value;
+          return (
+            <motion.button
+              key={lang.code}
+              type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.95 }}
+              transition={SPRING_SNAPPY}
+              onClick={() => onChange(lang.code)}
+              className={`relative px-3 ${
+                compact ? 'py-1.5 text-[11px]' : 'py-2 text-xs'
+              } rounded-full font-medium border inline-flex items-center gap-1.5 transition-colors leading-snug ${
+                active
+                  ? 'bg-[var(--accent-blue)] text-white border-transparent shadow-sm'
+                  : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
+              }`}
+            >
+              <span className="text-sm leading-none">{lang.flag}</span>
+              <span>{lang.label}</span>
+            </motion.button>
+          );
+        })}
+
+        {!expanded && !selectedIsSecondary && (
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.96 }}
+            onClick={() => setExpanded(true)}
+            className="px-3 py-1.5 rounded-full text-[11px] font-semibold text-[var(--accent-blue)] bg-[var(--accent-blue-soft)] hover:brightness-95 inline-flex items-center gap-1 transition-all"
+          >
+            <span>+5 ngôn ngữ khác</span>
+            <ChevronDown className="w-3.5 h-3.5" />
+          </motion.button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function AnimatedVoiceWave({ active }: { active: boolean }) {
+  const heights = ['45%', '90%', '65%', '100%', '55%'];
+  return (
+    <span className="inline-flex items-end gap-[2px] h-3.5 w-4 shrink-0" aria-hidden="true">
+      {heights.map((h, i) => (
+        <span
+          key={i}
+          className={`w-[2.5px] rounded-full transition-colors ${
+            active ? 'bg-[var(--accent-blue)] eq-bar' : 'bg-[var(--text-tertiary)] opacity-55'
+          }`}
+          style={{
+            height: h,
+            animationDelay: active ? `${i * 0.11}s` : undefined,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
+interface ThemeMorphButtonProps {
+  darkMode: boolean;
+  onToggle: (e: MouseEvent<HTMLButtonElement>) => void;
+  showLabel?: boolean;
+  className?: string;
+}
+
+export function ThemeMorphButton({
+  darkMode,
+  onToggle,
+  showLabel = false,
+  className = '',
+}: ThemeMorphButtonProps) {
+  return (
+    <motion.button
+      type="button"
+      whileTap={{ scale: 0.92 }}
+      onClick={onToggle}
+      title={darkMode ? 'Chế độ Sáng Apple' : 'Chế độ Tối Pro Studio'}
+      className={className}
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.span
+          key={darkMode ? 'sun' : 'moon'}
+          initial={{ rotate: -65, scale: 0.6, opacity: 0 }}
+          animate={{ rotate: 0, scale: 1, opacity: 1 }}
+          exit={{ rotate: 65, scale: 0.6, opacity: 0 }}
+          transition={{ duration: 0.18, ease: EASE_APPLE }}
+          className="inline-flex items-center justify-center"
+        >
+          {darkMode ? <Sun className="w-4 h-4 text-[var(--accent-amber)]" /> : <Moon className="w-4 h-4" />}
+        </motion.span>
+      </AnimatePresence>
+      {showLabel && <span>{darkMode ? 'Sáng' : 'Tối'}</span>}
+    </motion.button>
+  );
+}

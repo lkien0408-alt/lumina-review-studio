@@ -1,0 +1,481 @@
+import { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  X,
+  KeyRound,
+  Youtube,
+  Share2,
+  Cpu,
+  CheckCircle2,
+  AlertCircle,
+  ExternalLink,
+  Unlink,
+  Radar,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import { useStudio } from '../context/StudioContext';
+import { AnimatedSegmentedControl, SPRING_SNAPPY } from './MotionPrimitives';
+
+type SettingsTab = 'ai' | 'youtube' | 'tiktok' | 'system';
+
+export function SettingsModal() {
+  const {
+    settingsOpen,
+    setSettingsOpen,
+    setActiveView,
+    health,
+    settings,
+    setSettings,
+    notify,
+  } = useStudio();
+
+  const [tab, setTab] = useState<SettingsTab>('ai');
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [elevenLabsApiKey, setElevenLabsApiKey] = useState('');
+  const [youtubeClientId, setYoutubeClientId] = useState('');
+  const [youtubeClientSecret, setYoutubeClientSecret] = useState('');
+  const [youtubeRedirectUri, setYoutubeRedirectUri] = useState(
+    settings?.youtubeRedirectUri || 'http://localhost:4310/api/auth/youtube/callback',
+  );
+  const [tiktokClientKey, setTiktokClientKey] = useState('');
+  const [tiktokClientSecret, setTiktokClientSecret] = useState('');
+  const [tiktokRedirectUri, setTiktokRedirectUri] = useState(
+    settings?.tiktokRedirectUri || 'http://localhost:4310/api/auth/tiktok/callback',
+  );
+
+  const [saving, setSaving] = useState(false);
+  const [testingGemini, setTestingGemini] = useState(false);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      const payload: Record<string, string> = {};
+      if (geminiApiKey.trim()) payload.geminiApiKey = geminiApiKey.trim();
+      if (elevenLabsApiKey.trim()) payload.elevenLabsApiKey = elevenLabsApiKey.trim();
+      if (youtubeClientId.trim()) payload.youtubeClientId = youtubeClientId.trim();
+      if (youtubeClientSecret.trim()) payload.youtubeClientSecret = youtubeClientSecret.trim();
+      if (youtubeRedirectUri.trim()) payload.youtubeRedirectUri = youtubeRedirectUri.trim();
+      if (tiktokClientKey.trim()) payload.tiktokClientKey = tiktokClientKey.trim();
+      if (tiktokClientSecret.trim()) payload.tiktokClientSecret = tiktokClientSecret.trim();
+      if (tiktokRedirectUri.trim()) payload.tiktokRedirectUri = tiktokRedirectUri.trim();
+
+      const res = await api.saveSettings(payload);
+      setSettings(res.settings);
+      setGeminiApiKey('');
+      setElevenLabsApiKey('');
+      setYoutubeClientId('');
+      setYoutubeClientSecret('');
+      setTiktokClientKey('');
+      setTiktokClientSecret('');
+      notify('Đã lưu cấu hình API & kết nối thành công!', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi lưu cài đặt', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleTestGemini() {
+    setTestingGemini(true);
+    try {
+      const res = await api.testGemini(geminiApiKey.trim() || undefined);
+      notify(res.message, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Test Gemini thất bại', 'error');
+    } finally {
+      setTestingGemini(false);
+    }
+  }
+
+  async function handleConnectYoutube() {
+    try {
+      const res = await api.getYoutubeAuthUrl();
+      window.open(res.url, 'youtube-oauth', 'width=560,height=700');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi mở đăng nhập YouTube', 'error');
+    }
+  }
+
+  async function handleConnectTiktok() {
+    try {
+      const res = await api.getTiktokAuthUrl();
+      window.open(res.url, 'tiktok-oauth', 'width=560,height=700');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi mở đăng nhập TikTok', 'error');
+    }
+  }
+
+  const tabs: Array<{ id: SettingsTab; label: string; icon: typeof KeyRound }> = [
+    { id: 'ai', label: 'AI & Giọng Đọc', icon: KeyRound },
+    { id: 'youtube', label: 'YouTube API', icon: Youtube },
+    { id: 'tiktok', label: 'TikTok API', icon: Share2 },
+    { id: 'system', label: 'Hệ Thống', icon: Cpu },
+  ];
+
+  const caps = health?.capabilities;
+
+  return (
+    <AnimatePresence>
+      {settingsOpen && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/45 backdrop-blur-md"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={SPRING_SNAPPY}
+            onClick={(e) => e.stopPropagation()}
+            className="apple-card w-full max-w-2xl overflow-hidden shadow-[var(--shadow-float)]"
+          >
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--border-hairline)] gap-3">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold tracking-tight truncate">Cài Đặt Lumina Studio</h2>
+                <p className="text-xs text-[var(--text-secondary)] leading-snug">
+                  Quản lý Gemini AI, ElevenLabs, YouTube/TikTok OAuth và tăng tốc phần cứng
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    setActiveView('autopilot');
+                  }}
+                  className="apple-btn-secondary px-3 py-1.5 text-xs flex items-center gap-1.5"
+                >
+                  <Radar className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
+                  <span className="hidden sm:inline">Cấu hình Auto-Pilot</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-surface-muted)] hover:opacity-80"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="px-4 sm:px-6 pt-4">
+              <AnimatedSegmentedControl<SettingsTab>
+                layoutId="settingsTabPill"
+                columns={4}
+                size="sm"
+                value={tab}
+                onChange={setTab}
+                options={tabs.map((t) => {
+                  const Icon = t.icon;
+                  return {
+                    id: t.id,
+                    label: t.label,
+                    icon: <Icon className="w-3.5 h-3.5 shrink-0" />,
+                  };
+                })}
+              />
+            </div>
+
+            <div className="p-4 sm:p-6 max-h-[65vh] overflow-y-auto space-y-5">
+              {tab === 'ai' && (
+                <>
+                  <div className="apple-inset p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold">Google Gemini API Key</h3>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Dùng cho phân tích video đa quốc gia (gemini-4-hydrogen), giọng đọc tự nhiên 11 ngôn ngữ (gemini-3.8-flash-tts) & nhạc nền (lyria-3.5).
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${
+                          settings?.hasGeminiKey
+                            ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
+                            : 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
+                        }`}
+                      >
+                        {settings?.hasGeminiKey ? `Đã lưu (${settings.geminiKeyPreview})` : 'Chưa có key'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="password"
+                        value={geminiApiKey}
+                        onChange={(e) => setGeminiApiKey(e.target.value)}
+                        placeholder="Dán AIza... mới để cập nhật"
+                        className="apple-input flex-1 px-3.5 py-2.5 text-sm min-w-0"
+                      />
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleTestGemini}
+                          disabled={testingGemini}
+                          className="apple-btn-secondary px-4 py-2.5 text-xs"
+                        >
+                          {testingGemini ? 'Đang thử...' : 'Kiểm tra'}
+                        </button>
+                        <a
+                          href="https://aistudio.google.com/apikey"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="apple-btn-secondary px-3 py-2.5 text-xs inline-flex items-center gap-1 text-[var(--accent-blue)]"
+                        >
+                          <span>Lấy Key</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+
+              <div className="apple-inset p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">ElevenLabs API Key (Tùy chọn)</h3>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Bổ sung giọng ElevenLabs Multilingual v2 bên cạnh Gemini 3.8 TTS và giọng Neural miễn phí.
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+                    {settings?.hasElevenLabsKey
+                      ? `Đã lưu (${settings.elevenLabsKeyPreview})`
+                      : 'Không bắt buộc'}
+                  </span>
+                </div>
+                <input
+                  type="password"
+                  value={elevenLabsApiKey}
+                  onChange={(e) => setElevenLabsApiKey(e.target.value)}
+                  placeholder="Dán sk_... nếu muốn dùng ElevenLabs"
+                  className="apple-input w-full px-3.5 py-2.5 text-sm"
+                />
+              </div>
+            </>
+          )}
+
+          {tab === 'youtube' && (
+            <div className="space-y-4">
+              <div className="apple-inset p-4 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-semibold">Trạng thái kênh YouTube</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {settings?.youtubeConnected
+                      ? `Đã kết nối: ${settings.youtubeChannel?.channelTitle || 'Kênh YouTube'}`
+                      : 'Chưa đăng nhập OAuth 2.0 YouTube Data API v3'}
+                  </p>
+                </div>
+                {settings?.youtubeConnected ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await api.disconnectYoutube();
+                      setSettings(res.settings);
+                      notify('Đã ngắt kết nối YouTube.', 'success');
+                    }}
+                    className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5"
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    Ngắt kết nối
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleConnectYoutube}
+                    disabled={!settings?.youtubeConfigured}
+                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Đăng nhập YouTube
+                  </button>
+                )}
+              </div>
+
+              <div className="grid gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Google OAuth Client ID {settings?.youtubeClientIdPreview && `(${settings.youtubeClientIdPreview})`}
+                  </label>
+                  <input
+                    type="text"
+                    value={youtubeClientId}
+                    onChange={(e) => setYoutubeClientId(e.target.value)}
+                    placeholder="xxxx.apps.googleusercontent.com"
+                    className="apple-input w-full px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Google OAuth Client Secret
+                  </label>
+                  <input
+                    type="password"
+                    value={youtubeClientSecret}
+                    onChange={(e) => setYoutubeClientSecret(e.target.value)}
+                    placeholder="GOCSPX-..."
+                    className="apple-input w-full px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Redirect URI
+                  </label>
+                  <input
+                    type="text"
+                    value={youtubeRedirectUri}
+                    onChange={(e) => setYoutubeRedirectUri(e.target.value)}
+                    className="apple-input w-full px-3.5 py-2.5 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'tiktok' && (
+            <div className="space-y-4">
+              <div className="apple-inset p-4 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-semibold">Trạng thái TikTok Creator</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {settings?.tiktokConnected
+                      ? `Đã kết nối: ${settings.tiktokAccount?.displayName || 'TikTok Account'}`
+                      : 'Chưa đăng nhập TikTok Content Posting API v2'}
+                  </p>
+                </div>
+                {settings?.tiktokConnected ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await api.disconnectTiktok();
+                      setSettings(res.settings);
+                      notify('Đã ngắt kết nối TikTok.', 'success');
+                    }}
+                    className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5"
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    Ngắt kết nối
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleConnectTiktok}
+                    disabled={!settings?.tiktokConfigured}
+                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Đăng nhập TikTok
+                  </button>
+                )}
+              </div>
+
+              <div className="grid gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    TikTok Client Key {settings?.tiktokClientKeyPreview && `(${settings.tiktokClientKeyPreview})`}
+                  </label>
+                  <input
+                    type="text"
+                    value={tiktokClientKey}
+                    onChange={(e) => setTiktokClientKey(e.target.value)}
+                    placeholder="aw..."
+                    className="apple-input w-full px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    TikTok Client Secret
+                  </label>
+                  <input
+                    type="password"
+                    value={tiktokClientSecret}
+                    onChange={(e) => setTiktokClientSecret(e.target.value)}
+                    placeholder="Nhập Client Secret"
+                    className="apple-input w-full px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Redirect URI
+                  </label>
+                  <input
+                    type="text"
+                    value={tiktokRedirectUri}
+                    onChange={(e) => setTiktokRedirectUri(e.target.value)}
+                    className="apple-input w-full px-3.5 py-2.5 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'system' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  { label: 'FFmpeg Video Compositor', ok: caps?.ffmpeg, desc: 'Đốt phụ đề, chèn meme & chuẩn hóa -14 LUFS' },
+                  { label: 'FFprobe Media Inspector', ok: caps?.ffprobe, desc: 'Đọc thời lượng, fps & track âm thanh' },
+                  { label: 'Python 3 & yt-dlp Global', ok: caps?.python && caps?.ytDlp, desc: 'Tải & quét video hot đa quốc gia' },
+                  { label: 'Đa Ngôn Ngữ Neural + gTTS', ok: caps?.edgeTts && caps?.gtts, desc: 'Giọng đọc tự nhiên 11 ngôn ngữ 2 tầng' },
+                ].map((item) => (
+                  <div key={item.label} className="apple-inset p-3.5 flex items-start gap-3">
+                    {item.ok ? (
+                      <CheckCircle2 className="w-5 h-5 text-[var(--accent-green)] shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-5 h-5 text-[var(--accent-red)] shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      <p className="text-xs font-semibold">{item.label}</p>
+                      <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">{item.desc}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {caps?.encoders && caps.encoders.length > 0 && (
+                <div className="apple-inset p-3.5 space-y-2">
+                  <p className="text-xs font-semibold">Phần cứng tăng tốc Render (H.264):</p>
+                  <div className="flex flex-wrap gap-2">
+                    {caps.encoders.map((e) => (
+                      <span
+                        key={e.id}
+                        className={`text-[11px] px-2.5 py-1 rounded-full font-medium ${
+                          e.available
+                            ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
+                            : 'bg-[var(--bg-surface)] text-[var(--text-tertiary)]'
+                        }`}
+                      >
+                        {e.label}: {e.available ? 'Sẵn sàng' : 'Không hỗ trợ'}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(false)}
+            className="apple-btn-secondary px-4 py-2 text-xs"
+          >
+            Đóng
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving}
+            className="apple-btn-primary px-5 py-2 text-xs"
+          >
+            {saving ? 'Đang lưu...' : 'Lưu Cài Đặt'}
+          </button>
+        </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
