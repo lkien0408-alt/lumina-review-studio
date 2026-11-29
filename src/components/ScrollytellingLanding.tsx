@@ -52,7 +52,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Radar,
     hudTitle: 'Quét Trend Toàn Cầu',
     hudMetric: 'CN • US • JP • KR • VN',
-    previewImage: '/showcase/step-global-radar.png',
+    previewImage: '/showcase/step-global-radar.jpg',
   },
   {
     num: '02',
@@ -65,7 +65,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Sparkles,
     hudTitle: 'Kịch Bản AI Tự Nhiên',
     hudMetric: 'AI Lumina • Sáng tạo tức thì',
-    previewImage: '/showcase/hero-studio-cinema.png',
+    previewImage: '/showcase/hero-studio-cinema.jpg',
   },
   {
     num: '03',
@@ -78,7 +78,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Mic2,
     hudTitle: 'Giọng Đọc 11 Ngôn Ngữ',
     hudMetric: 'Nghe thử tức thì • -14 LUFS',
-    previewImage: '/showcase/step-voice-studio.png',
+    previewImage: '/showcase/step-voice-studio.jpg',
   },
   {
     num: '04',
@@ -91,7 +91,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Clapperboard,
     hudTitle: 'Xuất Video Sắc Nét',
     hudMetric: 'Mượt mà HD • Chuẩn YPP 95+',
-    previewImage: '/showcase/hero-studio-cinema.png',
+    previewImage: '/showcase/hero-studio-cinema.jpg',
   },
   {
     num: '05',
@@ -104,21 +104,78 @@ const STORY_STEPS: StoryStep[] = [
     icon: Radio,
     hudTitle: 'Phát Sóng & Gọi Video HD',
     hudMetric: 'Trực tiếp HD • Cộng đồng 24/7',
-    previewImage: '/showcase/step-live-connect.png',
+    previewImage: '/showcase/step-live-connect.jpg',
   },
 ];
+
+function AutoPauseVideo({
+  src,
+  poster,
+  className,
+}: {
+  src: string;
+  poster: string;
+  className?: string;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    let inView = true;
+
+    const sync = () => {
+      if (inView && !document.hidden) {
+        el.play().catch(() => {});
+      } else {
+        el.pause();
+      }
+    };
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        inView = Boolean(entries[0]?.isIntersecting);
+        sync();
+      },
+      { threshold: 0.15 },
+    );
+    io.observe(el);
+    document.addEventListener('visibilitychange', sync);
+
+    return () => {
+      io.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, []);
+
+  return (
+    <video
+      ref={videoRef}
+      src={src}
+      poster={poster}
+      autoPlay
+      loop
+      muted
+      playsInline
+      preload="metadata"
+      className={className}
+    />
+  );
+}
 
 export function ScrollytellingLanding() {
   const { user, openAuthModal } = useAuth();
   const { darkMode, setActiveView } = useStudio();
 
   const [activeStep, setActiveStep] = useState(0);
-  const [stepTrackProgress, setStepTrackProgress] = useState(0);
-  const [heroScrollRatio, setHeroScrollRatio] = useState(0);
   const [stats, setStats] = useState<PublicStats | null>(null);
 
+  const heroScrollRatioRef = useRef(0);
+  const stepTrackProgressRef = useRef(0);
   const heroRef = useRef<HTMLElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const spineFillRef = useRef<HTMLDivElement | null>(null);
+  const progressLabelRef = useRef<HTMLSpanElement | null>(null);
   const stepRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   // Continuous page-wide GPU scroll choreography
@@ -141,8 +198,10 @@ export function ScrollytellingLanding() {
       const heroEl = heroRef.current;
       if (heroEl) {
         const hRect = heroEl.getBoundingClientRect();
-        const ratio = Math.max(0, Math.min(1, -hRect.top / Math.max(1, hRect.height)));
-        setHeroScrollRatio(ratio);
+        heroScrollRatioRef.current = Math.max(
+          0,
+          Math.min(1, -hRect.top / Math.max(1, hRect.height)),
+        );
       }
 
       const el = trackRef.current;
@@ -151,7 +210,14 @@ export function ScrollytellingLanding() {
       const totalTravel = Math.max(1, el.offsetHeight - window.innerHeight * 0.55);
       const passed = window.innerHeight * 0.35 - rect.top;
       const pct = Math.max(0, Math.min(1, passed / totalTravel));
-      setStepTrackProgress(pct);
+      stepTrackProgressRef.current = pct;
+      const pctInt = Math.round(pct * 100);
+      if (spineFillRef.current) {
+        spineFillRef.current.style.height = `${Math.max(12, pctInt)}%`;
+      }
+      if (progressLabelRef.current) {
+        progressLabelRef.current.textContent = `${pctInt}% tiến trình`;
+      }
     };
 
     const onScroll = () => {
@@ -206,7 +272,7 @@ export function ScrollytellingLanding() {
       >
         {/* Interactive Three.js Cinema Aperture Backdrop */}
         <div className="absolute inset-0 z-0 opacity-90">
-          <ThreeHeroStage scrollRatio={heroScrollRatio} />
+          <ThreeHeroStage scrollRatioRef={heroScrollRatioRef} />
         </div>
         <div
           className="pointer-events-none absolute inset-0 z-[1] bg-gradient-to-r from-slate-950/92 via-slate-950/70 to-transparent"
@@ -308,13 +374,9 @@ export function ScrollytellingLanding() {
             >
               {/* Widescreen 16:9 Cinema Loop */}
               <div className="lumina-float-slow rounded-2xl overflow-hidden border border-white/20 bg-slate-900 shadow-2xl aspect-video relative">
-                <video
+                <AutoPauseVideo
                   src="/showcase/studio-cinema.mp4"
-                  poster="/showcase/hero-studio-cinema.png"
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
+                  poster="/showcase/hero-studio-cinema.jpg"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-bold text-sky-300 flex items-center gap-1.5">
@@ -328,13 +390,9 @@ export function ScrollytellingLanding() {
                 style={{ y: heroPhoneParallaxY }}
                 className="lumina-float-delayed hidden sm:block absolute -bottom-7 -left-6 w-[112px] aspect-[9/16] rounded-2xl overflow-hidden border-2 border-white/30 bg-slate-950 shadow-[0_18px_40px_rgba(0,0,0,0.65)]"
               >
-                <video
+                <AutoPauseVideo
                   src="/showcase/reel-vertical.mp4"
-                  poster="/showcase/step-live-connect.png"
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
+                  poster="/showcase/step-live-connect.jpg"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-x-1.5 bottom-1.5 px-1.5 py-0.5 rounded-full bg-black/70 text-[9px] font-bold text-center text-white">
@@ -374,9 +432,10 @@ export function ScrollytellingLanding() {
               aria-hidden="true"
             >
               <div
+                ref={spineFillRef}
                 className="w-full rounded-full transition-all duration-150"
                 style={{
-                  height: `${Math.max(12, Math.round(stepTrackProgress * 100))}%`,
+                  height: '12%',
                   background: `linear-gradient(180deg, #06B6D4, ${currentStep.accent})`,
                 }}
               />
@@ -454,6 +513,7 @@ export function ScrollytellingLanding() {
                             src={st.previewImage}
                             alt={st.title}
                             loading="lazy"
+                            decoding="async"
                             className={`w-full h-full object-cover transition-transform duration-500 ${
                               isActive ? 'scale-105' : 'scale-100'
                             }`}
@@ -484,14 +544,17 @@ export function ScrollytellingLanding() {
                   Lumina 3D Core • Bước {currentStep.num}/05
                 </span>
               </div>
-              <span className="text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full bg-white/10 text-sky-300 tabular-nums">
-                {Math.round(stepTrackProgress * 100)}% tiến trình
+              <span
+                ref={progressLabelRef}
+                className="text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full bg-white/10 text-sky-300 tabular-nums"
+              >
+                0% tiến trình
               </span>
             </div>
 
             <div className="relative h-[360px] sm:h-[430px] lg:h-[470px]">
               <ThreeStudioCanvas
-                progress={stepTrackProgress}
+                progressRef={stepTrackProgressRef}
                 activeStep={activeStep}
                 darkMode={darkMode}
               />
@@ -560,13 +623,9 @@ export function ScrollytellingLanding() {
           {/* Wide Cinema Showcase Video */}
           <SpotlightCard className="lg:col-span-8 p-3 sm:p-4 bg-slate-950 text-white border border-white/10">
             <div className="relative aspect-video rounded-2xl overflow-hidden bg-slate-900">
-              <video
+              <AutoPauseVideo
                 src="/showcase/studio-cinema.mp4"
-                poster="/showcase/hero-studio-cinema.png"
-                autoPlay
-                loop
-                muted
-                playsInline
+                poster="/showcase/hero-studio-cinema.jpg"
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-black/55 backdrop-blur-md border border-white/15">
@@ -584,13 +643,9 @@ export function ScrollytellingLanding() {
           {/* Vertical 9:16 Shorts Reel Showcase */}
           <SpotlightCard className="lg:col-span-4 p-3 sm:p-4 bg-slate-950 text-white border border-white/10 flex flex-col justify-between">
             <div className="relative flex-1 min-h-[240px] max-h-[340px] rounded-2xl overflow-hidden bg-slate-900 mx-auto w-full max-w-[210px] border border-white/15">
-              <video
+              <AutoPauseVideo
                 src="/showcase/reel-vertical.mp4"
-                poster="/showcase/step-live-connect.png"
-                autoPlay
-                loop
-                muted
-                playsInline
+                poster="/showcase/step-live-connect.jpg"
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-x-2 bottom-2 px-2.5 py-1.5 rounded-xl bg-black/65 backdrop-blur-md text-center">
@@ -604,19 +659,19 @@ export function ScrollytellingLanding() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {[
             {
-              img: '/showcase/step-global-radar.png',
+              img: '/showcase/step-global-radar.jpg',
               tag: 'Săn Trend Đa Quốc Gia',
               title: 'Quét Video Hot Khắp 5 Thị Trường',
               desc: 'Tổng hợp nhanh nguồn review nổi bật từ Trung Quốc, Mỹ, Nhật, Hàn & Việt Nam.',
             },
             {
-              img: '/showcase/step-voice-studio.png',
+              img: '/showcase/step-voice-studio.jpg',
               tag: 'AI Lumina Voice 11 Ngôn Ngữ',
               title: 'Nghe Thử Tức Thì • Ấm Áp Tự Nhiên',
               desc: 'Kiểm tra ngay sắc thái từng giọng đọc trước khi kết xuất cả bộ video dài.',
             },
             {
-              img: '/showcase/step-live-connect.png',
+              img: '/showcase/step-live-connect.jpg',
               tag: 'Lumina Connect Cộng Đồng',
               title: 'Gọi Video 1-1 & Livestream Chia Sẻ Màn Hình',
               desc: 'Giao lưu thảo luận cùng Creator 24/7 với chia sẻ màn hình & phòng họp nhóm.',
@@ -629,6 +684,7 @@ export function ScrollytellingLanding() {
                     src={card.img}
                     alt={card.title}
                     loading="lazy"
+                    decoding="async"
                     className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
                   />
                 </div>

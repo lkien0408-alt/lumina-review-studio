@@ -113,6 +113,8 @@ export interface ActiveCallState {
   camOn: boolean;
   screenSharing: boolean;
   connectedAt?: number;
+  endsAt?: number;
+  maxDurationSec?: number;
 }
 
 export interface LiveReactionBurst {
@@ -713,10 +715,21 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         if (type === 'call:accepted') {
           const callId = String(msg.callId || '');
           const fromSocketId = String(msg.fromSocketId || '');
+          const startedAt = typeof msg.startedAt === 'number' ? msg.startedAt : Date.now();
+          const maxDurationSec = typeof msg.maxDurationSec === 'number' ? msg.maxDurationSec : 60;
+          const endsAt =
+            typeof msg.endsAt === 'number' ? msg.endsAt : startedAt + maxDurationSec * 1000;
           const cur = activeCallRef.current;
           const pc = callPcRef.current;
           if (cur && cur.callId === callId && pc) {
-            const nextState: ActiveCallState = { ...cur, status: 'connecting', peerSocketId: fromSocketId };
+            const nextState: ActiveCallState = {
+              ...cur,
+              status: 'connecting',
+              peerSocketId: fromSocketId,
+              connectedAt: cur.connectedAt || startedAt,
+              endsAt,
+              maxDurationSec,
+            };
             activeCallRef.current = nextState;
             setActiveCall(nextState);
             try {
@@ -726,6 +739,26 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
             } catch {
               notify('Không khởi tạo được kết nối WebRTC.', 'error');
             }
+          }
+          return;
+        }
+
+        if (type === 'call:timer-sync') {
+          const callId = String(msg.callId || '');
+          const startedAt = typeof msg.startedAt === 'number' ? msg.startedAt : Date.now();
+          const maxDurationSec = typeof msg.maxDurationSec === 'number' ? msg.maxDurationSec : 60;
+          const endsAt =
+            typeof msg.endsAt === 'number' ? msg.endsAt : startedAt + maxDurationSec * 1000;
+          const cur = activeCallRef.current;
+          if (cur && cur.callId === callId) {
+            const nextState: ActiveCallState = {
+              ...cur,
+              connectedAt: cur.connectedAt || startedAt,
+              endsAt,
+              maxDurationSec,
+            };
+            activeCallRef.current = nextState;
+            setActiveCall(nextState);
           }
           return;
         }
@@ -1031,8 +1064,15 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         }
 
         if (type === 'live:ended' || type === 'live:error') {
+          const wasHost = Boolean(hostingLiveRef.current && hostingLiveRef.current.id === String(msg.streamId || ''));
+          if (wasHost) {
+            teardownHostLive();
+          }
           teardownViewerLive();
-          notify(String(msg.reason || msg.message || 'Phiên livestream đã kết thúc.'), 'error');
+          notify(
+            String(msg.reason || msg.message || 'Phiên livestream đã kết thúc.'),
+            type === 'live:ended' ? 'success' : 'error',
+          );
           return;
         }
 
@@ -1144,6 +1184,12 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
             arr.push(cand);
             roomPendingIceRef.current.set(fromSocketId, arr);
           }
+          return;
+        }
+
+        if (type === 'room:ended') {
+          teardownGroupRoom();
+          notify(String(msg.reason || 'Phòng gọi nhóm đã kết thúc.'), 'success');
           return;
         }
 
@@ -2050,6 +2096,49 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       notify(err instanceof Error ? err.message : 'Không chia sẻ được màn hình', 'error');
     }
   }, [roomMicOn, sendWs, notify]);
+
+  // Client safety-net auto-cutoff matching authoritative server 60s Call/Room & 120s Live limits
+  useEffect(() => {
+    const endsAt = activeCall?.endsAt;
+    if (!endsAt) return;
+    const msLeft = Math.max(0, endsAt - Date.now()) + 600;
+    const timer = window.setTimeout(() => {
+      if (activeCallRef.current?.endsAt === endsAt) {
+        endActiveCall();
+        notify('Cuộc gọi đã tự động kết thúc sau giới hạn tối đa 1 phút.', 'success');
+      }
+    }, msLeft);
+    return () => window.clearTimeout(timer);
+  }, [activeCall?.endsAt, endActiveCall, notify]);
+
+  useEffect(() => {
+    const endsAtStr = hostingLive?.endsAt;
+    if (!endsAtStr) return;
+    const endsAt = new Date(endsAtStr).getTime();
+    if (!Number.isFinite(endsAt)) return;
+    const msLeft = Math.max(0, endsAt - Date.now()) + 800;
+    const timer = window.setTimeout(() => {
+      if (hostingLiveRef.current?.endsAt === endsAtStr) {
+        endLiveStream();
+      }
+    }, msLeft);
+    return () => window.clearTimeout(timer);
+  }, [hostingLive?.endsAt, endLiveStream]);
+
+  useEffect(() => {
+    const endsAtStr = activeRoom?.endsAt;
+    if (!endsAtStr) return;
+    const endsAt = new Date(endsAtStr).getTime();
+    if (!Number.isFinite(endsAt)) return;
+    const msLeft = Math.max(0, endsAt - Date.now()) + 800;
+    const timer = window.setTimeout(() => {
+      if (activeRoomRef.current?.endsAt === endsAtStr) {
+        leaveGroupRoom();
+        notify('Phòng gọi nhóm đã tự động kết thúc sau giới hạn tối đa 1 phút.', 'success');
+      }
+    }, msLeft);
+    return () => window.clearTimeout(timer);
+  }, [activeRoom?.endsAt, leaveGroupRoom, notify]);
 
   const value: CommunityContextValue = {
     profile,

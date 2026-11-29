@@ -544,6 +544,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (activeExpressIds.length === 0) return;
     const timer = setInterval(async () => {
+      if (document.hidden) return;
       for (const pid of activeExpressIds) {
         try {
           const res = await api.getExpressStatus(pid);
@@ -560,7 +561,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           // ignore transient poll
         }
       }
-    }, 1000);
+    }, 1800);
     return () => clearInterval(timer);
   }, [activeExpressIds, activeProject?.id, updateProjectState, notify]);
 
@@ -576,6 +577,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (activeRenderIds.length === 0) return;
     const timer = setInterval(async () => {
+      if (document.hidden) return;
       for (const pid of activeRenderIds) {
         try {
           const res = await api.getRenderStatus(pid);
@@ -592,7 +594,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           // ignore transient poll
         }
       }
-    }, 1000);
+    }, 1800);
     return () => clearInterval(timer);
   }, [activeRenderIds, activeProject?.id, updateProjectState, notify]);
 
@@ -600,6 +602,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!autoPilotRunning) return;
     const t = setInterval(async () => {
+      if (document.hidden) return;
       try {
         const res = await api.getAutoPilotLogs();
         setAutoPilotLogs(res.logs);

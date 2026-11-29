@@ -5,10 +5,18 @@ import * as THREE from 'three';
  * 1) ThreeHeroStage: Cinema Aperture & Multi-Aspect Holographic Frame Array
  * Runs smoothly behind the Hero opening, responding to cursor & hero scroll parallax.
  */
-export function ThreeHeroStage({ scrollRatio = 0 }: { scrollRatio?: number }) {
+export function ThreeHeroStage({
+  scrollRatio = 0,
+  scrollRatioRef,
+}: {
+  scrollRatio?: number;
+  scrollRatioRef?: { current: number };
+}) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const ratioRef = useRef(scrollRatio);
   ratioRef.current = scrollRatio;
+  const externalRatioRef = useRef(scrollRatioRef);
+  externalRatioRef.current = scrollRatioRef;
   const [fallback, setFallback] = useState(false);
 
   useEffect(() => {
@@ -18,18 +26,22 @@ export function ThreeHeroStage({ scrollRatio = 0 }: { scrollRatio?: number }) {
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: window.innerWidth >= 768,
         alpha: true,
-        powerPreference: 'high-performance',
+        powerPreference: 'default',
       });
     } catch {
       setFallback(true);
       return;
     }
 
+    const onContextLost = (e: Event) => e.preventDefault();
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const dprCap = window.innerWidth < 768 ? 1 : 1.25;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
@@ -145,39 +157,27 @@ export function ThreeHeroStage({ scrollRatio = 0 }: { scrollRatio?: number }) {
     let pointerY = 0;
     let isVisible = true;
     let rafId = 0;
+    let disposed = false;
+    let lastDraw = 0;
 
     const onPointer = (e: PointerEvent) => {
-      const rect = container.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      pointerX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-      pointerY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
+      pointerX = (e.clientX / vw - 0.5) * 2;
+      pointerY = (e.clientY / vh - 0.5) * 2;
     };
     window.addEventListener('pointermove', onPointer, { passive: true });
 
-    const io = new IntersectionObserver(
-      (entries) => {
-        isVisible = Boolean(entries[0]?.isIntersecting);
-      },
-      { threshold: 0.02 },
-    );
-    io.observe(container);
-
-    const ro = new ResizeObserver(() => {
-      const w = Math.max(container.clientWidth, 260);
-      const h = Math.max(container.clientHeight, 260);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    });
-    ro.observe(container);
-
     const clock = new THREE.Clock();
-    const tick = () => {
+    const tick = (now = 0) => {
+      rafId = 0;
+      if (disposed || !isVisible || document.hidden) return;
       rafId = window.requestAnimationFrame(tick);
-      if (!isVisible || document.hidden) return;
+      if (now - lastDraw < 28) return;
+      lastDraw = now;
 
       const t = clock.getElapsedTime();
-      const s = ratioRef.current;
+      const s = externalRatioRef.current ? externalRatioRef.current.current : ratioRef.current;
 
       coreMesh.rotation.y = t * 0.45 + s * 2.1;
       coreMesh.rotation.x = Math.sin(t * 0.5) * 0.28 + s * 0.8;
@@ -201,11 +201,56 @@ export function ThreeHeroStage({ scrollRatio = 0 }: { scrollRatio?: number }) {
 
       renderer.render(scene, camera);
     };
-    tick();
+
+    const ensureRunning = () => {
+      if (!disposed && !rafId && isVisible && !document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        ensureRunning();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        isVisible = Boolean(entries[0]?.isIntersecting);
+        if (isVisible) {
+          ensureRunning();
+        } else if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      },
+      { threshold: 0.02 },
+    );
+    io.observe(container);
+
+    const ro = new ResizeObserver(() => {
+      const w = Math.max(container.clientWidth, 260);
+      const h = Math.max(container.clientHeight, 260);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    ro.observe(container);
+
+    ensureRunning();
 
     return () => {
+      disposed = true;
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onPointer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       io.disconnect();
       ro.disconnect();
       disposables.forEach((d) => d.dispose());
@@ -240,18 +285,22 @@ export function ThreeWavePortalCanvas() {
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: window.innerWidth >= 768,
         alpha: true,
-        powerPreference: 'high-performance',
+        powerPreference: 'default',
       });
     } catch {
       setFallback(true);
       return;
     }
 
+    const onContextLost = (e: Event) => e.preventDefault();
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 260);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const dprCap = window.innerWidth < 768 ? 1 : 1.25;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
@@ -261,9 +310,9 @@ export function ThreeWavePortalCanvas() {
     camera.position.set(0, 2.2, 6.4);
     camera.lookAt(0, 0, 0);
 
-    // Sculpted 3D wireframe sound-horizon plane
-    const cols = 38;
-    const rows = 22;
+    // Sculpted 3D wireframe sound-horizon plane (lightweight vertex grid)
+    const cols = 24;
+    const rows = 14;
     const waveGeo = new THREE.PlaneGeometry(14, 7.5, cols, rows);
     waveGeo.rotateX(-Math.PI * 0.42);
     const waveMat = new THREE.MeshBasicMaterial({
@@ -277,7 +326,7 @@ export function ThreeWavePortalCanvas() {
     scene.add(waveMesh);
 
     // Floating luminous particle nodes rising above the wave grid
-    const pCount = 150;
+    const pCount = 110;
     const pArr = new Float32Array(pCount * 3);
     for (let i = 0; i < pCount; i += 1) {
       pArr[i * 3] = (Math.random() - 0.5) * 12;
@@ -303,36 +352,23 @@ export function ThreeWavePortalCanvas() {
 
     let isVisible = true;
     let rafId = 0;
+    let disposed = false;
+    let lastDraw = 0;
     let pointerX = 0;
 
     const onPointer = (e: PointerEvent) => {
-      const rect = container.getBoundingClientRect();
-      if (!rect.width) return;
-      pointerX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+      const vw = Math.max(1, window.innerWidth);
+      pointerX = (e.clientX / vw - 0.5) * 2;
     };
     window.addEventListener('pointermove', onPointer, { passive: true });
 
-    const io = new IntersectionObserver(
-      (entries) => {
-        isVisible = Boolean(entries[0]?.isIntersecting);
-      },
-      { threshold: 0.02 },
-    );
-    io.observe(container);
-
-    const ro = new ResizeObserver(() => {
-      const w = Math.max(container.clientWidth, 240);
-      const h = Math.max(container.clientHeight, 220);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    });
-    ro.observe(container);
-
     const clock = new THREE.Clock();
-    const tick = () => {
+    const tick = (now = 0) => {
+      rafId = 0;
+      if (disposed || !isVisible || document.hidden) return;
       rafId = window.requestAnimationFrame(tick);
-      if (!isVisible || document.hidden) return;
+      if (now - lastDraw < 28) return;
+      lastDraw = now;
 
       const t = clock.getElapsedTime();
       for (let i = 0; i < posAttr.count; i += 1) {
@@ -350,11 +386,56 @@ export function ThreeWavePortalCanvas() {
 
       renderer.render(scene, camera);
     };
-    tick();
+
+    const ensureRunning = () => {
+      if (!disposed && !rafId && isVisible && !document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        ensureRunning();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        isVisible = Boolean(entries[0]?.isIntersecting);
+        if (isVisible) {
+          ensureRunning();
+        } else if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      },
+      { threshold: 0.02 },
+    );
+    io.observe(container);
+
+    const ro = new ResizeObserver(() => {
+      const w = Math.max(container.clientWidth, 240);
+      const h = Math.max(container.clientHeight, 220);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    ro.observe(container);
+
+    ensureRunning();
 
     return () => {
+      disposed = true;
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onPointer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       io.disconnect();
       ro.disconnect();
       waveGeo.dispose();

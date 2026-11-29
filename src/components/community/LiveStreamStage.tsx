@@ -86,6 +86,7 @@ export function LiveStreamStage() {
 
   const [chatText, setChatText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [remainingSec, setRemainingSec] = useState(120);
   const [shareRecapOnEnd, setShareRecapOnEnd] = useState(true);
 
   const previewStreamRef = useRef<MediaStream | null>(null);
@@ -130,14 +131,23 @@ export function LiveStreamStage() {
   useEffect(() => {
     if (!activeSession?.startedAt) {
       setElapsedSec(0);
+      setRemainingSec(120);
       return;
     }
+    const maxSec = activeSession.maxDurationSec || 120;
     const startTs = new Date(activeSession.startedAt).getTime();
-    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startTs) / 1000)));
+    const endsTs = activeSession.endsAt
+      ? new Date(activeSession.endsAt).getTime()
+      : startTs + maxSec * 1000;
+    const tick = () => {
+      const now = Date.now();
+      setElapsedSec(Math.max(0, Math.floor((now - startTs) / 1000)));
+      setRemainingSec(Math.max(0, Math.ceil((endsTs - now) / 1000)));
+    };
     tick();
     const t = window.setInterval(tick, 1000);
     return () => window.clearInterval(t);
-  }, [activeSession?.startedAt]);
+  }, [activeSession?.startedAt, activeSession?.endsAt, activeSession?.maxDurationSec]);
 
   async function handleTestSource(modeOverride?: LiveSourceMode) {
     const mode = modeOverride || sourceMode;
@@ -214,6 +224,8 @@ export function LiveStreamStage() {
 
   const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const ss = String(elapsedSec % 60).padStart(2, '0');
+  const remMm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+  const remSs = String(remainingSec % 60).padStart(2, '0');
 
   return (
     <>
@@ -413,8 +425,13 @@ export function LiveStreamStage() {
                     </div>
                   </div>
 
-                  <div className="apple-inset p-3 text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                    Bạn có thể chuyển đổi linh hoạt giữa Camera, Chia sẻ Màn hình, Màn + Cam PiP hoặc Demo Studio ngay cả khi đang phát Live.
+                  <div className="apple-inset p-3 text-[11px] text-[var(--text-secondary)] leading-relaxed space-y-1">
+                    <div>
+                      Bạn có thể chuyển đổi linh hoạt giữa Camera, Chia sẻ Màn hình, Màn + Cam PiP hoặc Demo Studio ngay cả khi đang phát Live.
+                    </div>
+                    <div className="font-semibold text-[#EF4444]">
+                      ⏱ Thời lượng tối đa: 02:00 / phiên để tối ưu đường truyền cho nhiều người xem.
+                    </div>
                   </div>
                 </div>
               </div>
@@ -444,9 +461,18 @@ export function LiveStreamStage() {
             {/* Theater Top Bar */}
             <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="px-2.5 py-1 rounded-full bg-[#EF4444] text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0">
+                <span className="px-2.5 py-1 rounded-full bg-[#EF4444] text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0 tabular-nums">
                   <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
-                  LIVE {mm}:{ss}
+                  LIVE {mm}:{ss} / 02:00
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold tabular-nums shrink-0 ${
+                    remainingSec <= 20
+                      ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40 animate-pulse'
+                      : 'bg-white/10 text-white/80'
+                  }`}
+                >
+                  Còn {remMm}:{remSs}
                 </span>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold truncate">{activeSession.title}</h3>

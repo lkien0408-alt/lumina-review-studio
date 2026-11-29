@@ -109,6 +109,8 @@ export interface LiveStreamSession {
   sourceMode: 'camera' | 'screen' | 'screen_cam' | 'demo';
   viewerCount: number;
   startedAt: string;
+  endsAt?: string;
+  maxDurationSec?: number;
   recentMessages: LiveChatMessage[];
 }
 
@@ -132,6 +134,8 @@ export interface GroupCallRoom {
   hostName: string;
   participants: GroupRoomParticipant[];
   createdAt: string;
+  endsAt?: string;
+  maxDurationSec?: number;
 }
 
 export interface CommunityDbState {

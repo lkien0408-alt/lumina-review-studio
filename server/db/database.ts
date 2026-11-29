@@ -204,7 +204,9 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_posts_created ON community_posts(created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_posts_pinned_created ON community_posts(is_pinned DESC, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_posts_topic ON community_posts(topic)`,
   `CREATE INDEX IF NOT EXISTS idx_comments_post ON community_comments(post_id, created_at ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_messages_channel ON community_messages(channel_id, created_at ASC)`,
@@ -447,6 +449,9 @@ export async function initDatabase(): Promise<void> {
       db.exec('PRAGMA synchronous = NORMAL;');
       db.exec('PRAGMA foreign_keys = ON;');
       db.exec('PRAGMA busy_timeout = 5000;');
+      db.exec('PRAGMA temp_store = MEMORY;');
+      db.exec('PRAGMA cache_size = -16000;');
+      db.exec('PRAGMA mmap_size = 67108864;');
       sqliteDb = db;
       activeDialect = 'sqlite';
       for (const stmt of SCHEMA_STATEMENTS) {
@@ -456,6 +461,13 @@ export async function initDatabase(): Promise<void> {
     }
 
     await migrateLegacyJsonIntoSqlIfEmpty();
+
+    // Periodic cleanup of expired sessions (never blocks shutdown)
+    dbExecute('DELETE FROM sessions WHERE expires_at < ?', [new Date().toISOString()]).catch(() => {});
+    const sessionPruneTimer = setInterval(() => {
+      dbExecute('DELETE FROM sessions WHERE expires_at < ?', [new Date().toISOString()]).catch(() => {});
+    }, 6 * 3600_000);
+    sessionPruneTimer.unref();
   })();
   return initPromise;
 }

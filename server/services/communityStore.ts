@@ -19,6 +19,15 @@ export const COMMUNITY_MEDIA_DIR = path.join(DATA_DIR, 'community');
 const MAX_POSTS = 200;
 const MAX_MESSAGES_PER_CHANNEL = 150;
 const REACTION_KEYS: ReactionType[] = ['like', 'love', 'fire', 'haha', 'insightful'];
+const FEED_CACHE_TTL_MS = 3000;
+
+let feedCache: { expiresAt: number; posts: CommunityPost[] } | null = null;
+let feedInflight: Promise<CommunityPost[]> | null = null;
+
+export function invalidateCommunityFeedCache(): void {
+  feedCache = null;
+  feedInflight = null;
+}
 
 export function ensureCommunityDirectories(): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -253,27 +262,50 @@ export async function listCommunityPosts(filters?: {
   topic?: CommunityTopic;
   q?: string;
 }): Promise<CommunityPost[]> {
-  const conditions: string[] = [];
-  const params: unknown[] = [];
-
-  if (filters?.topic && filters.topic !== 'all') {
-    conditions.push('topic = ?');
-    params.push(filters.topic);
+  const isUnfiltered = (!filters?.topic || filters.topic === 'all') && !filters?.q?.trim();
+  const now = Date.now();
+  if (isUnfiltered && feedCache && now < feedCache.expiresAt) {
+    return feedCache.posts;
   }
-  if (filters?.q?.trim()) {
-    const like = `%${filters.q.trim().toLowerCase()}%`;
-    conditions.push(
-      `(LOWER(content) LIKE ? OR LOWER(COALESCE(formula_tip, '')) LIKE ? OR LOWER(author_name) LIKE ? OR LOWER(COALESCE(attached_project_json, '')) LIKE ?)`,
+  if (isUnfiltered && feedInflight) {
+    return feedInflight;
+  }
+
+  const runQuery = async () => {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters?.topic && filters.topic !== 'all') {
+      conditions.push('topic = ?');
+      params.push(filters.topic);
+    }
+    if (filters?.q?.trim()) {
+      const like = `%${filters.q.trim().toLowerCase()}%`;
+      conditions.push(
+        `(LOWER(content) LIKE ? OR LOWER(COALESCE(formula_tip, '')) LIKE ? OR LOWER(author_name) LIKE ? OR LOWER(COALESCE(attached_project_json, '')) LIKE ?)`,
+      );
+      params.push(like, like, like, like);
+    }
+
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = await dbQuery<PostRow>(
+      `SELECT * FROM community_posts ${whereSql} ORDER BY is_pinned DESC, created_at DESC LIMIT ?`,
+      [...params, MAX_POSTS],
     );
-    params.push(like, like, like, like);
-  }
+    const hydrated = await hydratePosts(rows);
+    if (isUnfiltered) {
+      feedCache = { expiresAt: Date.now() + FEED_CACHE_TTL_MS, posts: hydrated };
+    }
+    return hydrated;
+  };
 
-  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const rows = await dbQuery<PostRow>(
-    `SELECT * FROM community_posts ${whereSql} ORDER BY is_pinned DESC, created_at DESC LIMIT ?`,
-    [...params, MAX_POSTS],
-  );
-  return hydratePosts(rows);
+  if (!isUnfiltered) {
+    return runQuery();
+  }
+  feedInflight = runQuery().finally(() => {
+    feedInflight = null;
+  });
+  return feedInflight;
 }
 
 export async function getCommunityPost(postId: string): Promise<CommunityPost | undefined> {
@@ -331,6 +363,7 @@ export async function createCommunityPost(input: {
     ],
   );
 
+  invalidateCommunityFeedCache();
   return (await getCommunityPost(id))!;
 }
 
@@ -348,6 +381,7 @@ export async function deleteCommunityPost(
     return { deleted: false, reason: 'forbidden' };
   }
   await dbExecute('DELETE FROM community_posts WHERE id = ?', [postId]);
+  invalidateCommunityFeedCache();
   return { deleted: true };
 }
 
@@ -384,6 +418,7 @@ export async function togglePostReaction(
     new Date().toISOString(),
     postId,
   ]);
+  invalidateCommunityFeedCache();
   return (await getCommunityPost(postId)) || null;
 }
 
@@ -405,6 +440,7 @@ export async function setPostReaction(
     [postId, userId, reaction, now],
   );
   await dbExecute('UPDATE community_posts SET updated_at = ? WHERE id = ?', [now, postId]);
+  invalidateCommunityFeedCache();
   return (await getCommunityPost(postId)) || null;
 }
 
@@ -436,6 +472,7 @@ export async function togglePostBookmark(
     new Date().toISOString(),
     postId,
   ]);
+  invalidateCommunityFeedCache();
   return (await getCommunityPost(postId)) || null;
 }
 
@@ -483,6 +520,7 @@ export async function addPostComment(
     new Date().toISOString(),
     postId,
   ]);
+  invalidateCommunityFeedCache();
   return (await getCommunityPost(postId)) || null;
 }
 
@@ -516,6 +554,7 @@ export async function toggleCommentLike(
     new Date().toISOString(),
     postId,
   ]);
+  invalidateCommunityFeedCache();
   return (await getCommunityPost(postId)) || null;
 }
 

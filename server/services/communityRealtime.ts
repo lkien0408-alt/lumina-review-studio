@@ -40,24 +40,37 @@ interface LiveStreamEntry {
 const MAX_LIVE_VIEWERS = 12;
 const MAX_ROOM_PEERS = 6;
 const CALL_RING_TIMEOUT_MS = 45_000;
+const MAX_CALL_DURATION_MS = 60_000; // Strict 1 minute cap per voice/video call
+const MAX_ROOM_DURATION_MS = 60_000; // Strict 1 minute cap per group call room
+const MAX_LIVE_DURATION_MS = 120_000; // Strict 2 minute cap per livestream
 const ALLOWED_TOPICS: CommunityPostTopic[] = ['ypp', 'script', 'editing', 'showcase', 'qa'];
 
 const clients = new Map<string, ClientConn>();
 const liveStreams = new Map<string, LiveStreamEntry>();
 const groupRooms = new Map<string, GroupCallRoom>();
 const callRingTimers = new Map<string, NodeJS.Timeout>();
+const callDurationTimers = new Map<string, NodeJS.Timeout>();
+const liveDurationTimers = new Map<string, NodeJS.Timeout>();
+const roomDurationTimers = new Map<string, NodeJS.Timeout>();
 
-function clearRingTimer(callId?: string): void {
-  if (!callId) return;
-  const timer = callRingTimers.get(callId);
+function clearMapTimer(map: Map<string, NodeJS.Timeout>, id?: string): void {
+  if (!id) return;
+  const timer = map.get(id);
   if (timer) {
     clearTimeout(timer);
-    callRingTimers.delete(callId);
+    map.delete(id);
   }
 }
 
+function clearRingTimer(callId?: string): void {
+  clearMapTimer(callRingTimers, callId);
+}
+
+const WS_MAX_BUFFERED_BYTES = 512 * 1024;
+
 function safeSend(ws: WebSocket | undefined, payload: unknown): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > WS_MAX_BUFFERED_BYTES) return;
   try {
     ws.send(JSON.stringify(payload));
   } catch {
@@ -69,7 +82,7 @@ function broadcastAll(payload: unknown, excludeSocketId?: string): void {
   const raw = JSON.stringify(payload);
   for (const conn of clients.values()) {
     if (excludeSocketId && conn.socketId === excludeSocketId) continue;
-    if (conn.ws.readyState === WebSocket.OPEN) {
+    if (conn.ws.readyState === WebSocket.OPEN && conn.ws.bufferedAmount <= WS_MAX_BUFFERED_BYTES) {
       try {
         conn.ws.send(raw);
       } catch {
@@ -187,25 +200,79 @@ function sendToChannelParticipants(
   }
 }
 
-function broadcastPresence(): void {
-  broadcastAll({ type: 'presence:update', onlineUsers: listOnlineUsers() });
+let presenceDebounceTimer: NodeJS.Timeout | null = null;
+let liveListDebounceTimer: NodeJS.Timeout | null = null;
+let roomsListDebounceTimer: NodeJS.Timeout | null = null;
+
+function broadcastPresence(immediate = false): void {
+  if (immediate) {
+    if (presenceDebounceTimer) {
+      clearTimeout(presenceDebounceTimer);
+      presenceDebounceTimer = null;
+    }
+    broadcastAll({ type: 'presence:update', onlineUsers: listOnlineUsers() });
+    return;
+  }
+  if (presenceDebounceTimer) return;
+  presenceDebounceTimer = setTimeout(() => {
+    presenceDebounceTimer = null;
+    broadcastAll({ type: 'presence:update', onlineUsers: listOnlineUsers() });
+  }, 220);
 }
 
-function broadcastLiveList(): void {
-  broadcastAll({ type: 'live:list', streams: listLiveSessions() });
+function broadcastLiveList(immediate = false): void {
+  if (immediate) {
+    if (liveListDebounceTimer) {
+      clearTimeout(liveListDebounceTimer);
+      liveListDebounceTimer = null;
+    }
+    broadcastAll({ type: 'live:list', streams: listLiveSessions() });
+    return;
+  }
+  if (liveListDebounceTimer) return;
+  liveListDebounceTimer = setTimeout(() => {
+    liveListDebounceTimer = null;
+    broadcastAll({ type: 'live:list', streams: listLiveSessions() });
+  }, 180);
 }
 
-function broadcastRoomsList(): void {
-  broadcastAll({ type: 'rooms:list', rooms: listGroupRooms() });
+function broadcastRoomsList(immediate = false): void {
+  if (immediate) {
+    if (roomsListDebounceTimer) {
+      clearTimeout(roomsListDebounceTimer);
+      roomsListDebounceTimer = null;
+    }
+    broadcastAll({ type: 'rooms:list', rooms: listGroupRooms() });
+    return;
+  }
+  if (roomsListDebounceTimer) return;
+  roomsListDebounceTimer = setTimeout(() => {
+    roomsListDebounceTimer = null;
+    broadcastAll({ type: 'rooms:list', rooms: listGroupRooms() });
+  }, 180);
 }
 
-function cleanupCallForClient(conn: ClientConn, notifyReason?: string): void {
+function cleanupCallForClient(
+  conn: ClientConn,
+  notifyReason?: string,
+  notifySelf = false,
+): void {
   const peerId = conn.activeCallPeerSocketId;
   const callId = conn.activeCallId;
   clearRingTimer(callId);
+  clearMapTimer(callDurationTimers, callId);
   conn.activeCallPeerSocketId = undefined;
   conn.activeCallId = undefined;
   conn.status = computeStatus(conn);
+
+  if (notifySelf) {
+    safeSend(conn.ws, {
+      type: 'call:ended',
+      callId: callId || '',
+      fromSocketId: peerId || '',
+      reason: notifyReason || 'Cuộc gọi đã kết thúc.',
+    });
+  }
 
   if (peerId) {
     const peer = clients.get(peerId);
@@ -245,11 +312,20 @@ function cleanupViewerFromStream(conn: ClientConn): void {
   }
 }
 
-function cleanupHostStream(conn: ClientConn): void {
+function cleanupHostStream(
+  conn: ClientConn,
+  reasonOverride?: string,
+  notifyHost = false,
+): void {
   if (!conn.hostingLiveId) return;
   const streamId = conn.hostingLiveId;
+  clearMapTimer(liveDurationTimers, streamId);
   conn.hostingLiveId = undefined;
   conn.status = computeStatus(conn);
+  const reason = reasonOverride || 'Người phát đã kết thúc phiên livestream.';
+  if (notifyHost) {
+    safeSend(conn.ws, { type: 'live:ended', streamId, reason });
+  }
   const entry = liveStreams.get(streamId);
   if (entry) {
     for (const viewerSid of entry.viewerSockets) {
@@ -261,7 +337,7 @@ function cleanupHostStream(conn: ClientConn): void {
         safeSend(vConn.ws, {
           type: 'live:ended',
           streamId,
-          reason: 'Người phát đã kết thúc phiên livestream.',
+          reason,
         });
       }
     }
@@ -291,6 +367,7 @@ function leaveCurrentRoom(conn: ClientConn): void {
     }
   }
   if (room.participants.length === 0) {
+    clearMapTimer(roomDurationTimers, roomId);
     groupRooms.delete(roomId);
   }
   broadcastRoomsList();
@@ -475,13 +552,43 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
     if (!peer) return;
     const callId = String(rawMsg.callId || conn.activeCallId || '');
     clearRingTimer(callId);
+    clearMapTimer(callDurationTimers, callId);
     conn.status = 'in_call';
     peer.status = 'in_call';
+
+    const startedAt = Date.now();
+    const endsAt = startedAt + MAX_CALL_DURATION_MS;
+    const maxDurationSec = Math.round(MAX_CALL_DURATION_MS / 1000);
+
+    callDurationTimers.set(
+      callId,
+      setTimeout(() => {
+        if (conn.activeCallId === callId || peer.activeCallId === callId) {
+          cleanupCallForClient(
+            conn,
+            'Cuộc gọi đã tự động kết thúc sau giới hạn tối đa 1 phút.',
+            true,
+          );
+          broadcastPresence();
+        }
+      }, MAX_CALL_DURATION_MS),
+    );
+
     safeSend(peer.ws, {
       type: 'call:accepted',
       callId,
       fromSocketId: conn.socketId,
       fromUser: toOnlineUser(conn),
+      startedAt,
+      endsAt,
+      maxDurationSec,
+    });
+    safeSend(conn.ws, {
+      type: 'call:timer-sync',
+      callId,
+      startedAt,
+      endsAt,
+      maxDurationSec,
     });
     broadcastPresence();
     return;
@@ -542,6 +649,9 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
         : 'camera';
     const title = String(rawMsg.title || 'Chia sẻ kinh nghiệm làm Review Studio').trim().slice(0, 120);
 
+    const startedMs = Date.now();
+    const endsAt = new Date(startedMs + MAX_LIVE_DURATION_MS).toISOString();
+    const maxDurationSec = Math.round(MAX_LIVE_DURATION_MS / 1000);
     const session: LiveStreamSession = {
       id: uuid(),
       hostUserId: conn.profile.userId,
@@ -555,12 +665,30 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
       topic,
       sourceMode,
       viewerCount: 0,
-      startedAt: new Date().toISOString(),
+      startedAt: new Date(startedMs).toISOString(),
+      endsAt,
+      maxDurationSec,
       recentMessages: [],
     };
     liveStreams.set(session.id, { session, viewerSockets: new Set() });
     conn.hostingLiveId = session.id;
     conn.status = 'live';
+
+    clearMapTimer(liveDurationTimers, session.id);
+    liveDurationTimers.set(
+      session.id,
+      setTimeout(() => {
+        if (liveStreams.has(session.id) && conn.hostingLiveId === session.id) {
+          cleanupHostStream(
+            conn,
+            'Phiên livestream đã tự động kết thúc sau giới hạn tối đa 2 phút.',
+            true,
+          );
+          broadcastPresence();
+        }
+      }, MAX_LIVE_DURATION_MS),
+    );
+
     safeSend(conn.ws, { type: 'live:started', session });
     broadcastLiveList();
     broadcastPresence();
@@ -739,6 +867,8 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
       micOn: true,
       camOn: rawMsg.camOn !== false,
     };
+    const roomCreatedMs = Date.now();
+    const roomEndsAt = new Date(roomCreatedMs + MAX_ROOM_DURATION_MS).toISOString();
     const room: GroupCallRoom = {
       id: uuid(),
       name: name || 'Phòng Thảo Luận Nhóm',
@@ -746,11 +876,41 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
       hostUserId: conn.profile.userId,
       hostName: conn.profile.displayName,
       participants: [participant],
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(roomCreatedMs).toISOString(),
+      endsAt: roomEndsAt,
+      maxDurationSec: Math.round(MAX_ROOM_DURATION_MS / 1000),
     };
     groupRooms.set(room.id, room);
     conn.activeRoomId = room.id;
     conn.status = 'in_room';
+
+    clearMapTimer(roomDurationTimers, room.id);
+    roomDurationTimers.set(
+      room.id,
+      setTimeout(() => {
+        const active = groupRooms.get(room.id);
+        if (!active) return;
+        for (const part of active.participants) {
+          const pConn = clients.get(part.socketId);
+          if (pConn) {
+            if (pConn.activeRoomId === room.id) {
+              pConn.activeRoomId = undefined;
+              pConn.status = computeStatus(pConn);
+            }
+            safeSend(pConn.ws, {
+              type: 'room:ended',
+              roomId: room.id,
+              reason: 'Phòng gọi nhóm đã tự động kết thúc sau giới hạn tối đa 1 phút.',
+            });
+          }
+        }
+        groupRooms.delete(room.id);
+        roomDurationTimers.delete(room.id);
+        broadcastRoomsList();
+        broadcastPresence();
+      }, MAX_ROOM_DURATION_MS),
+    );
+
     safeSend(conn.ws, { type: 'room:joined', room });
     broadcastRoomsList();
     broadcastPresence();
@@ -846,7 +1006,11 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
 }
 
 export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServer {
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws/community' });
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: '/ws/community',
+    maxPayload: 64 * 1024,
+  });
 
   wss.on('connection', (ws) => {
     const socketId = uuid();
@@ -858,6 +1022,11 @@ export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServe
       status: 'online',
     };
     clients.set(socketId, conn);
+
+    let generalWindowStart = Date.now();
+    let generalCount = 0;
+    let iceWindowStart = Date.now();
+    let iceCount = 0;
 
     ws.on('pong', () => {
       conn.isAlive = true;
@@ -875,6 +1044,28 @@ export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServe
         return;
       }
       if (!parsed) return;
+
+      const msgType = String(parsed.type || '');
+      const now = Date.now();
+      if (msgType.endsWith(':ice')) {
+        if (now - iceWindowStart > 5000) {
+          iceWindowStart = now;
+          iceCount = 0;
+        }
+        iceCount += 1;
+        if (iceCount > 150) return;
+      } else {
+        if (now - generalWindowStart > 3000) {
+          generalWindowStart = now;
+          generalCount = 0;
+        }
+        generalCount += 1;
+        if (generalCount > 45) {
+          safeSend(ws, { type: 'error', message: 'Bạn thao tác quá nhanh, vui lòng chậm lại giây lát.' });
+          return;
+        }
+      }
+
       handleClientMessage(conn, parsed).catch((err) => {
         console.error('[WS Handle Error]', err);
         safeSend(ws, { type: 'error', message: 'Lỗi xử lý tín hiệu cộng đồng.' });

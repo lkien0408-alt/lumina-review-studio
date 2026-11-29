@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import {
   Zap,
@@ -26,23 +27,56 @@ import { CommunityProvider, useCommunity } from './context/CommunityContext';
 import { StudioProvider, useStudio, type ActiveView } from './context/StudioContext';
 import { AuthGateModal } from './components/AuthGateModal';
 import { BrandLogo } from './components/BrandLogo';
-import { ScrollytellingLanding } from './components/ScrollytellingLanding';
-import { ExpressStudio } from './components/ExpressStudio';
-import { AutoPilotView } from './components/AutoPilotView';
-import { ImportStep } from './components/ImportStep';
-import { ScriptStep } from './components/ScriptStep';
-import { VoiceStep } from './components/VoiceStep';
-import { RenderStep } from './components/RenderStep';
-import { PublishStep } from './components/PublishStep';
-import { CompliancePanel } from './components/CompliancePanel';
-import { SettingsModal } from './components/SettingsModal';
-import { VideoPreviewModal } from './components/VideoPreviewModal';
 import { GeminiQuickBar } from './components/GeminiQuickBar';
-import { CommunityHub } from './components/community/CommunityHub';
-import { CallOverlay } from './components/community/CallOverlay';
-import { LiveStreamStage } from './components/community/LiveStreamStage';
-import { GroupRoomStage } from './components/community/GroupRoomStage';
-import { MessengerDock } from './components/community/MessengerDock';
+
+const ScrollytellingLanding = lazy(() =>
+  import('./components/ScrollytellingLanding').then((m) => ({ default: m.ScrollytellingLanding })),
+);
+const ExpressStudio = lazy(() =>
+  import('./components/ExpressStudio').then((m) => ({ default: m.ExpressStudio })),
+);
+const AutoPilotView = lazy(() =>
+  import('./components/AutoPilotView').then((m) => ({ default: m.AutoPilotView })),
+);
+const ImportStep = lazy(() =>
+  import('./components/ImportStep').then((m) => ({ default: m.ImportStep })),
+);
+const ScriptStep = lazy(() =>
+  import('./components/ScriptStep').then((m) => ({ default: m.ScriptStep })),
+);
+const VoiceStep = lazy(() =>
+  import('./components/VoiceStep').then((m) => ({ default: m.VoiceStep })),
+);
+const RenderStep = lazy(() =>
+  import('./components/RenderStep').then((m) => ({ default: m.RenderStep })),
+);
+const PublishStep = lazy(() =>
+  import('./components/PublishStep').then((m) => ({ default: m.PublishStep })),
+);
+const CompliancePanel = lazy(() =>
+  import('./components/CompliancePanel').then((m) => ({ default: m.CompliancePanel })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const VideoPreviewModal = lazy(() =>
+  import('./components/VideoPreviewModal').then((m) => ({ default: m.VideoPreviewModal })),
+);
+const CommunityHub = lazy(() =>
+  import('./components/community/CommunityHub').then((m) => ({ default: m.CommunityHub })),
+);
+const CallOverlay = lazy(() =>
+  import('./components/community/CallOverlay').then((m) => ({ default: m.CallOverlay })),
+);
+const LiveStreamStage = lazy(() =>
+  import('./components/community/LiveStreamStage').then((m) => ({ default: m.LiveStreamStage })),
+);
+const GroupRoomStage = lazy(() =>
+  import('./components/community/GroupRoomStage').then((m) => ({ default: m.GroupRoomStage })),
+);
+const MessengerDock = lazy(() =>
+  import('./components/community/MessengerDock').then((m) => ({ default: m.MessengerDock })),
+);
 import {
   EASE_APPLE,
   FluidPageStage,
@@ -516,29 +550,42 @@ function StudioShell() {
         <section className={isFullWidthStage ? 'xl:col-span-12 min-w-0' : 'xl:col-span-8 min-w-0'}>
           {!isCommunityView && !isIntroView && <GeminiQuickBar />}
           <FluidPageStage viewKey={activeView} direction={viewDirection}>
-            {activeView === 'intro' ? (
-              <ScrollytellingLanding />
-            ) : needsStudioAuth ? (
-              <StudioAuthRequiredCard />
-            ) : (
-              <>
-                {activeView === 'express' && <ExpressStudio />}
-                {activeView === 'autopilot' && <AutoPilotView />}
-                {activeView === 'community' && <CommunityHub />}
-                {activeView === 'import' && <ImportStep />}
-                {activeView === 'script' && <ScriptStep />}
-                {activeView === 'voice' && <VoiceStep />}
-                {activeView === 'render' && <RenderStep />}
-                {activeView === 'publish' && <PublishStep />}
-              </>
-            )}
+            <Suspense
+              fallback={
+                <div className="apple-card p-8 flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-blue)]" />
+                  <span>Đang tải không gian làm việc...</span>
+                </div>
+              }
+            >
+              {activeView === 'intro' ? (
+                <ScrollytellingLanding />
+              ) : needsStudioAuth ? (
+                <StudioAuthRequiredCard />
+              ) : (
+                <>
+                  {activeView === 'express' && <ExpressStudio />}
+                  {activeView === 'autopilot' && <AutoPilotView />}
+                  {activeView === 'community' && <CommunityHub />}
+                  {activeView === 'import' && <ImportStep />}
+                  {activeView === 'script' && <ScriptStep />}
+                  {activeView === 'voice' && <VoiceStep />}
+                  {activeView === 'render' && <RenderStep />}
+                  {activeView === 'publish' && <PublishStep />}
+                </>
+              )}
+            </Suspense>
           </FluidPageStage>
         </section>
 
         {/* Desktop XL Right Inspector Rail (Signed-in Studio Only) */}
         {!isFullWidthStage && (
           <section className="hidden xl:block xl:col-span-4 min-w-0">
-            <CompliancePanel />
+            <Suspense fallback={null}>
+              <Suspense fallback={null}>
+                <CompliancePanel />
+              </Suspense>
+            </Suspense>
           </section>
         )}
       </main>
@@ -594,7 +641,9 @@ function StudioShell() {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <CompliancePanel />
+              <Suspense fallback={null}>
+                <CompliancePanel />
+              </Suspense>
             </motion.div>
           </motion.div>
         )}
@@ -692,13 +741,15 @@ function StudioShell() {
         )}
       </AnimatePresence>
 
-      <SettingsModal />
-      <VideoPreviewModal />
       <AuthGateModal />
-      <CallOverlay />
-      <LiveStreamStage />
-      <GroupRoomStage />
-      <MessengerDock />
+      <Suspense fallback={null}>
+        <SettingsModal />
+        <VideoPreviewModal />
+        <CallOverlay />
+        <LiveStreamStage />
+        <GroupRoomStage />
+        <MessengerDock />
+      </Suspense>
     </div>
   );
 }

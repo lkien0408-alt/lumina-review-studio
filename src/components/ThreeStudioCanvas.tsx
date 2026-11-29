@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 
 interface ThreeStudioCanvasProps {
-  progress: number; // 0..1 across scrollytelling steps
+  progress?: number; // 0..1 across scrollytelling steps
+  progressRef?: { current: number };
   activeStep: number; // 0..4
   darkMode?: boolean;
 }
@@ -21,17 +22,20 @@ const STEP_PALETTES: Array<{ primary: number; secondary: number }> = [
  * 32-Bar Studio EQ -> Multi-Aspect Timeline -> Live Broadcast Signal Rings).
  */
 export function ThreeStudioCanvas({
-  progress,
+  progress = 0,
+  progressRef,
   activeStep,
   darkMode = false,
 }: ThreeStudioCanvasProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const targetProgressRef = useRef(progress);
+  const externalProgressRef = useRef(progressRef);
   const activeStepRef = useRef(activeStep);
   const darkRef = useRef(darkMode);
   const [webglFallback, setWebglFallback] = useState(false);
 
   targetProgressRef.current = progress;
+  externalProgressRef.current = progressRef;
   activeStepRef.current = activeStep;
   darkRef.current = darkMode;
 
@@ -42,18 +46,22 @@ export function ThreeStudioCanvas({
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: window.innerWidth >= 768,
         alpha: true,
-        powerPreference: 'high-performance',
+        powerPreference: 'default',
       });
     } catch {
       setWebglFallback(true);
       return;
     }
 
+    const onContextLost = (e: Event) => e.preventDefault();
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
     const width = Math.max(container.clientWidth, 300);
     const height = Math.max(container.clientHeight, 300);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const dprCap = window.innerWidth < 768 ? 1 : 1.25;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
@@ -270,44 +278,36 @@ export function ThreeStudioCanvas({
     let pointerX = 0;
     let pointerY = 0;
     let isVisible = true;
-    let smoothProgress = targetProgressRef.current;
+    let disposed = false;
+    let lastDraw = 0;
+    let smoothProgress = externalProgressRef.current
+      ? externalProgressRef.current.current
+      : targetProgressRef.current;
     const targetPrimary = new THREE.Color(STEP_PALETTES[0].primary);
     const targetSecondary = new THREE.Color(STEP_PALETTES[0].secondary);
 
     const onPointerMove = (e: PointerEvent) => {
-      const rect = container.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      pointerX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-      pointerY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
+      pointerX = (e.clientX / vw - 0.5) * 2;
+      pointerY = (e.clientY / vh - 0.5) * 2;
     };
     window.addEventListener('pointermove', onPointerMove, { passive: true });
-
-    const io = new IntersectionObserver(
-      (entries) => {
-        isVisible = Boolean(entries[0]?.isIntersecting);
-      },
-      { threshold: 0.02 },
-    );
-    io.observe(container);
-
-    const ro = new ResizeObserver(() => {
-      const w = Math.max(container.clientWidth, 240);
-      const h = Math.max(container.clientHeight, 240);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    });
-    ro.observe(container);
 
     let rafId = 0;
     const clock = new THREE.Clock();
 
-    const animate = () => {
+    const animate = (now = 0) => {
+      rafId = 0;
+      if (disposed || !isVisible || document.hidden) return;
       rafId = window.requestAnimationFrame(animate);
-      if (!isVisible || document.hidden) return;
+      if (now - lastDraw < 28) return;
+      lastDraw = now;
 
       const t = clock.getElapsedTime();
-      const targetP = targetProgressRef.current;
+      const targetP = externalProgressRef.current
+        ? externalProgressRef.current.current
+        : targetProgressRef.current;
       smoothProgress += (targetP - smoothProgress) * 0.07;
       const curStep = Math.max(0, Math.min(4, activeStepRef.current));
 
@@ -383,11 +383,56 @@ export function ThreeStudioCanvas({
 
       renderer.render(scene, camera);
     };
-    animate();
+
+    const ensureRunning = () => {
+      if (!disposed && !rafId && isVisible && !document.hidden) {
+        rafId = window.requestAnimationFrame(animate);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        ensureRunning();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        isVisible = Boolean(entries[0]?.isIntersecting);
+        if (isVisible) {
+          ensureRunning();
+        } else if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      },
+      { threshold: 0.02 },
+    );
+    io.observe(container);
+
+    const ro = new ResizeObserver(() => {
+      const w = Math.max(container.clientWidth, 240);
+      const h = Math.max(container.clientHeight, 240);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    ro.observe(container);
+
+    ensureRunning();
 
     return () => {
+      disposed = true;
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('visibilitychange', onVisibility);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       io.disconnect();
       ro.disconnect();
       disposables.forEach((d) => d.dispose());

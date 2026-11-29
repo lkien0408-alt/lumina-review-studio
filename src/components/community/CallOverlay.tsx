@@ -38,19 +38,25 @@ export function CallOverlay() {
 
   const [minimized, setMinimized] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [remainingSec, setRemainingSec] = useState(60);
 
   useEffect(() => {
     if (!activeCall?.connectedAt) {
       setElapsedSec(0);
+      setRemainingSec(activeCall?.maxDurationSec || 60);
       return;
     }
+    const maxSec = activeCall.maxDurationSec || 60;
+    const endsAt = activeCall.endsAt || (activeCall.connectedAt + maxSec * 1000);
     const tick = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - (activeCall.connectedAt || Date.now())) / 1000)));
+      const now = Date.now();
+      setElapsedSec(Math.max(0, Math.floor((now - (activeCall.connectedAt || now)) / 1000)));
+      setRemainingSec(Math.max(0, Math.ceil((endsAt - now) / 1000)));
     };
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [activeCall?.connectedAt]);
+  }, [activeCall?.connectedAt, activeCall?.endsAt, activeCall?.maxDurationSec]);
 
   return (
     <>
@@ -89,7 +95,7 @@ export function CallOverlay() {
                 </div>
                 <h3 className="text-lg font-bold">{incomingCall.fromUser.displayName}</h3>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  {incomingCall.fromUser.role} • Lumina Connect P2P
+                  {incomingCall.fromUser.role} • Tối đa 01:00 / cuộc gọi
                 </p>
               </div>
 
@@ -145,12 +151,12 @@ export function CallOverlay() {
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-bold truncate">{activeCall.peerUser.displayName}</div>
-                  <div className="text-[11px] text-white/70 tabular-nums">
+                  <div className={`text-[11px] tabular-nums ${remainingSec <= 15 && activeCall.status === 'connected' ? 'text-amber-300 font-semibold' : 'text-white/70'}`}>
                     {activeCall.status === 'ringing'
-                      ? 'Đang đổ chuông...'
+                      ? 'Đang đổ chuông • Tối đa 01:00'
                       : activeCall.status === 'connecting' || callConnectionState === 'connecting'
                         ? 'Đang kết nối cuộc gọi HD...'
-                        : `Đang kết nối HD • ${formatDuration(elapsedSec)}`}
+                        : `Đang kết nối HD • ${formatDuration(elapsedSec)} / 01:00 (Còn ${formatDuration(remainingSec)})`}
                   </div>
                 </div>
               </div>

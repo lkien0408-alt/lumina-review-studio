@@ -86,6 +86,9 @@ export function GroupRoomModal({
               <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
                 ✓ Tự động chuyển sang Avatar nếu máy không có Webcam
               </div>
+              <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-semibold text-[var(--accent-blue)]">
+                ⏱ Thời lượng tối đa 01:00 / phiên
+              </div>
             </div>
           </div>
 
@@ -172,10 +175,25 @@ export function GroupRoomStage() {
 
   const [chatOpen, setChatOpen] = useState(true);
   const [draft, setDraft] = useState('');
+  const [remainingSec, setRemainingSec] = useState(60);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
   const channelId = activeRoom ? `group:${activeRoom.id}` : '';
   const roomMessages = channelId ? messagesByChannel[channelId] || [] : [];
+
+  useEffect(() => {
+    if (!activeRoom) {
+      setRemainingSec(60);
+      return;
+    }
+    const maxSec = activeRoom.maxDurationSec || 60;
+    const createdTs = new Date(activeRoom.createdAt).getTime();
+    const endsTs = activeRoom.endsAt ? new Date(activeRoom.endsAt).getTime() : createdTs + maxSec * 1000;
+    const tick = () => setRemainingSec(Math.max(0, Math.ceil((endsTs - Date.now()) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeRoom?.id, activeRoom?.endsAt, activeRoom?.createdAt, activeRoom?.maxDurationSec]);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -210,6 +228,15 @@ export function GroupRoomStage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums shrink-0 ${
+                remainingSec <= 15
+                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40 animate-pulse'
+                  : 'bg-white/10 text-white/85'
+              }`}
+            >
+              Còn 00:{String(remainingSec).padStart(2, '0')} / 01:00
+            </span>
             <button
               type="button"
               onClick={() => setChatOpen((v) => !v)}

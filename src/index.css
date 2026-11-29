@@ -92,6 +92,7 @@ body {
   pointer-events: none;
   z-index: 0;
   overflow: hidden;
+  contain: strict;
 }
 
 .lumina-aura::before,
@@ -161,8 +162,8 @@ html.dark .lumina-aura::after {
 @layer components {
   .apple-glass {
     background: var(--bg-glass);
-    backdrop-filter: blur(22px) saturate(180%);
-    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(14px) saturate(160%);
+    -webkit-backdrop-filter: blur(14px) saturate(160%);
     border: 1px solid var(--border-hairline);
   }
 
@@ -443,6 +444,13 @@ html.dark .lumina-aura::after {
 
 .lumina-pulse-ring {
   animation: luminaPulseHalo 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (max-width: 767px) {
+  .lumina-aura::before,
+  .lumina-aura::after {
+    animation: none !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

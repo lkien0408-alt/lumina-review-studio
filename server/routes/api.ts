@@ -182,10 +182,61 @@ function enrichProject(project: Project) {
 export function createApiRouter() {
   const router = express.Router();
 
+  let dbHealthCache: { expiresAt: number; value: Awaited<ReturnType<typeof getDatabaseHealth>> | null } = {
+    expiresAt: 0,
+    value: null,
+  };
+  let dbHealthInflight: Promise<Awaited<ReturnType<typeof getDatabaseHealth>>> | null = null;
+
+  let capsCache: { expiresAt: number; value: Awaited<ReturnType<typeof checkSystemCapabilities>> | null } = {
+    expiresAt: 0,
+    value: null,
+  };
+  let capsInflight: Promise<Awaited<ReturnType<typeof checkSystemCapabilities>>> | null = null;
+
+  async function getCachedDbHealth() {
+    const now = Date.now();
+    if (dbHealthCache.value && now < dbHealthCache.expiresAt) {
+      return dbHealthCache.value;
+    }
+    if (dbHealthInflight) return dbHealthInflight;
+    dbHealthInflight = getDatabaseHealth()
+      .then((fresh) => {
+        dbHealthCache = { expiresAt: Date.now() + 10_000, value: fresh };
+        return fresh;
+      })
+      .finally(() => {
+        dbHealthInflight = null;
+      });
+    return dbHealthInflight;
+  }
+
+  async function getCachedCapabilities() {
+    const now = Date.now();
+    if (capsCache.value && now < capsCache.expiresAt) {
+      return capsCache.value;
+    }
+    if (capsInflight) return capsInflight;
+    capsInflight = checkSystemCapabilities()
+      .then((fresh) => {
+        capsCache = { expiresAt: Date.now() + 600_000, value: fresh };
+        return fresh;
+      })
+      .finally(() => {
+        capsInflight = null;
+      });
+    return capsInflight;
+  }
+
+  // Warm capabilities once in background after router initialization so first /api/health hits RAM
+  setTimeout(() => {
+    getCachedCapabilities().catch(() => {});
+  }, 800);
+
   router.get('/health', async (_req, res) => {
     const [capabilities, database] = await Promise.all([
-      checkSystemCapabilities(),
-      getDatabaseHealth().catch(() => null),
+      getCachedCapabilities(),
+      getCachedDbHealth().catch(() => null),
     ]);
     res.json({
       ok: true,
@@ -200,7 +251,7 @@ export function createApiRouter() {
   // Live SQL-backed public stats (zero hardcoded fake counts!)
   router.get('/stats/public', async (_req, res) => {
     try {
-      const db = await getDatabaseHealth();
+      const db = await getCachedDbHealth();
       const onlineNow = listOnlineUsers().length;
       const pubSettings = getPublicSettings();
       const stats: PublicStats = {

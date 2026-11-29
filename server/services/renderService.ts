@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getProjectDir, IS_CONSTRAINED_CLOUD, toMediaUrl } from '../store.js';
 import type { MemePosition, Project, SceneItem, SubtitlePreset } from '../types.js';
 import { ensureBuiltinBgm } from './bgmService.js';
+import { BoundedSemaphore } from './concurrencyGuard.js';
 import {
   execProcess,
   getFfmpegPath,
@@ -281,7 +282,7 @@ function overlayCoords(pos: MemePosition | undefined, isVertical: boolean, scale
   }
 }
 
-let renderQueue: Promise<unknown> = Promise.resolve();
+const renderSemaphore = new BoundedSemaphore(IS_CONSTRAINED_CLOUD ? 1 : 2);
 
 export async function renderFinalVideo(project: Project): Promise<{
   finalRenderPath: string;
@@ -289,15 +290,17 @@ export async function renderFinalVideo(project: Project): Promise<{
   srtPath: string;
   srtUrl: string;
 }> {
-  if (!IS_CONSTRAINED_CLOUD) {
-    return renderFinalVideoInternal(project);
-  }
-  const run = renderQueue.then(
+  return renderSemaphore.run(
     () => renderFinalVideoInternal(project),
-    () => renderFinalVideoInternal(project),
+    (position) => {
+      setRenderStatus({
+        projectId: project.id,
+        status: 'rendering',
+        progress: 6,
+        message: `Đang xếp hàng trên Cloud (vị trí #${position})...`,
+      });
+    },
   );
-  renderQueue = run.catch(() => {});
-  return run;
 }
 
 async function renderFinalVideoInternal(project: Project): Promise<{
