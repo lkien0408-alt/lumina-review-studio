@@ -275,9 +275,9 @@ function StudioShell() {
           {/* Left: Clickable Brand Logo -> Scrollytelling 3D Intro */}
           <button
             type="button"
-            onClick={() => setActiveView(isIntroView ? 'express' : 'intro')}
+            onClick={() => setActiveView('intro')}
             className="text-left min-w-0 shrink-0 focus:outline-none"
-            title={isIntroView ? 'Mở AI Studio' : 'Xem trang giới thiệu 3D'}
+            title="Về Trang Chủ Lumina Studio"
           >
             <BrandLogo subtitle={isCommunityView ? 'Lumina Connect' : 'AI Review Studio'} />
           </button>
@@ -460,17 +460,10 @@ function StudioShell() {
           )}
         </AnimatePresence>
 
-        {/* Contextual Pro 5-Step Cinema Stepper */}
-        <AnimatePresence>
-          {isProStep && authUser && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.2, ease: EASE_APPLE }}
-              className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]/65 overflow-hidden"
-            >
-              <div className="max-w-[1380px] mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-3">
+        {/* Contextual Pro 5-Step Cinema Stepper (Steady Height, Zero Header Jump) */}
+        {isProStep && authUser && (
+          <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]/65">
+            <div className="max-w-[1380px] mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                   {PRO_STEPS.map((st) => {
                     const Icon = st.icon;
@@ -540,9 +533,8 @@ function StudioShell() {
                   </div>
                 )}
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </div>
+        )}
       </header>
 
       {/* Main Responsive Stage */}
@@ -552,7 +544,7 @@ function StudioShell() {
           <FluidPageStage viewKey={activeView} direction={viewDirection}>
             <Suspense
               fallback={
-                <div className="apple-card p-8 flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
+                <div className="apple-card min-h-[68vh] p-8 flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
                   <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-blue)]" />
                   <span>Đang tải không gian làm việc...</span>
                 </div>
@@ -582,9 +574,7 @@ function StudioShell() {
         {!isFullWidthStage && (
           <section className="hidden xl:block xl:col-span-4 min-w-0">
             <Suspense fallback={null}>
-              <Suspense fallback={null}>
-                <CompliancePanel />
-              </Suspense>
+              <CompliancePanel />
             </Suspense>
           </section>
         )}

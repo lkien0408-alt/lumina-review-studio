@@ -385,6 +385,7 @@ export interface PublicSettings {
   elevenLabsKeyPreview: string;
   hasServerCookies?: boolean;
   isCloudServer?: boolean;
+  isAdminView?: boolean;
   youtubeConfigured: boolean;
   youtubeConnected: boolean;
   youtubeClientIdPreview: string;
@@ -395,7 +396,7 @@ export interface PublicSettings {
     channelAvatar?: string;
     channelHandle?: string;
     channelUrl?: string;
-    connectionMode?: 'oauth' | 'channel_link';
+    connectionMode?: 'oauth';
   };
   tiktokConfigured: boolean;
   tiktokConnected: boolean;
@@ -407,7 +408,7 @@ export interface PublicSettings {
     avatarUrl?: string;
     handle?: string;
     profileUrl?: string;
-    connectionMode?: 'oauth' | 'channel_link';
+    connectionMode?: 'oauth';
   };
 }
 

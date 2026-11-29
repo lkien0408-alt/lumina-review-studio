@@ -12,6 +12,7 @@ import type {
   LiveStreamSession,
   OnlineUser,
 } from '../communityTypes.js';
+import { getUserByToken } from './authService.js';
 import {
   getRotatingOnlineBots,
   onRealUserChatMessage,
@@ -23,6 +24,9 @@ interface ClientConn {
   socketId: string;
   ws: WebSocket;
   isAlive: boolean;
+  authedUserId?: string;
+  isAuthenticated?: boolean;
+  authReadyPromise?: Promise<void>;
   profile: CommunityProfile | null;
   status: OnlineUser['status'];
   activeCallPeerSocketId?: string;
@@ -30,6 +34,19 @@ interface ClientConn {
   watchingLiveId?: string;
   hostingLiveId?: string;
   activeRoomId?: string;
+}
+
+function extractSessionTokenFromWsHeaders(cookieHeader?: string | string[]): string | null {
+  const raw = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;
+  if (!raw) return null;
+  for (const part of raw.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === 'lumina_session') {
+      const val = decodeURIComponent(rest.join('=') || '').trim();
+      if (val) return val;
+    }
+  }
+  return null;
 }
 
 interface LiveStreamEntry {
@@ -387,17 +404,25 @@ function broadcastToLiveStream(streamId: string, payload: unknown): void {
 }
 
 async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>): Promise<void> {
+  if (conn.authReadyPromise) {
+    await conn.authReadyPromise.catch(() => {});
+  }
   const type = String(rawMsg.type || '');
 
   if (type === 'auth' || type === 'profile:update') {
     const rawProf = (rawMsg.profile || {}) as Partial<CommunityProfile>;
-    if (!rawProf.userId || !rawProf.displayName) {
-      safeSend(conn.ws, { type: 'error', message: 'Thiếu thông tin tài khoản cộng đồng.' });
-      return;
+    if (typeof rawMsg.token === 'string' && rawMsg.token.trim()) {
+      const tokenUser = await getUserByToken(rawMsg.token.trim()).catch(() => null);
+      if (tokenUser) {
+        conn.authedUserId = tokenUser.userId;
+        conn.isAuthenticated = true;
+      }
     }
+    const authoritativeUserId = conn.authedUserId || `anon_${conn.socketId}`;
+    const displayName = String(rawProf.displayName || '').trim() || `Khách #${conn.socketId.slice(0, 4)}`;
     const saved = await upsertCommunityProfile({
-      userId: String(rawProf.userId),
-      displayName: String(rawProf.displayName),
+      userId: authoritativeUserId,
+      displayName,
       avatarEmoji: String(rawProf.avatarEmoji || '🎬'),
       avatarColor: String(rawProf.avatarColor || '#0071E3'),
       avatarUrl: rawProf.avatarUrl ? String(rawProf.avatarUrl) : undefined,
@@ -413,6 +438,7 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
       type: 'auth:ok',
       socketId: conn.socketId,
       profile: saved,
+      authenticated: Boolean(conn.isAuthenticated),
       onlineUsers: listOnlineUsers(),
       liveStreams: listLiveSessions(),
       groupRooms: listGroupRooms(),
@@ -436,6 +462,16 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
         : undefined;
     const mediaName = typeof rawMsg.mediaName === 'string' ? rawMsg.mediaName.trim() : undefined;
     if (!channelId || (!content && !mediaUrl)) return;
+    const dmParticipants = parseDmUserIds(channelId);
+    if (dmParticipants) {
+      if (!conn.isAuthenticated || !dmParticipants.includes(conn.profile.userId)) {
+        safeSend(conn.ws, {
+          type: 'error',
+          message: 'Bạn không có quyền gửi tin nhắn trong hội thoại riêng tư này.',
+        });
+        return;
+      }
+    }
     const savedMsg: CommunityMessage = await appendChannelMessage({
       channelId,
       senderId: conn.profile.userId,
@@ -472,6 +508,10 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
   if (type === 'chat:typing') {
     const channelId = String(rawMsg.channelId || '').trim();
     if (!channelId) return;
+    const dmParticipants = parseDmUserIds(channelId);
+    if (dmParticipants && (!conn.isAuthenticated || !dmParticipants.includes(conn.profile.userId))) {
+      return;
+    }
     sendToChannelParticipants(
       channelId,
       {
@@ -1061,8 +1101,9 @@ export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServe
     maxPayload: 64 * 1024,
   });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     const socketId = uuid();
+    const sessionToken = extractSessionTokenFromWsHeaders(req?.headers?.cookie);
     const conn: ClientConn = {
       socketId,
       ws,
@@ -1070,6 +1111,16 @@ export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServe
       profile: null,
       status: 'online',
     };
+    if (sessionToken) {
+      conn.authReadyPromise = getUserByToken(sessionToken)
+        .then((u) => {
+          if (u) {
+            conn.authedUserId = u.userId;
+            conn.isAuthenticated = true;
+          }
+        })
+        .catch(() => {});
+    }
     clients.set(socketId, conn);
 
     let generalWindowStart = Date.now();
@@ -1167,18 +1218,23 @@ export function handleBeaconDisconnect(input: {
   const candidates: ClientConn[] = [];
   if (input.socketId) {
     const exact = clients.get(String(input.socketId));
-    if (exact) candidates.push(exact);
+    if (exact && (!input.userId || exact.profile?.userId === input.userId || exact.authedUserId === input.userId)) {
+      candidates.push(exact);
+    }
   }
   if (candidates.length === 0) {
     for (const conn of clients.values()) {
+      const sameOwner =
+        Boolean(input.userId) &&
+        (conn.profile?.userId === input.userId || conn.authedUserId === input.userId);
+      if (!sameOwner) continue;
       const matchStream = input.streamId && conn.hostingLiveId === input.streamId;
       const matchCall = input.callId && conn.activeCallId === input.callId;
       const matchRoom = input.roomId && conn.activeRoomId === input.roomId;
-      const matchUser =
-        input.userId &&
-        conn.profile?.userId === input.userId &&
-        Boolean(conn.hostingLiveId || conn.activeCallId || conn.activeRoomId || conn.watchingLiveId);
-      if (matchStream || matchCall || matchRoom || matchUser) {
+      const matchActive = Boolean(
+        conn.hostingLiveId || conn.activeCallId || conn.activeRoomId || conn.watchingLiveId,
+      );
+      if (matchStream || matchCall || matchRoom || matchActive) {
         candidates.push(conn);
       }
     }
@@ -1207,9 +1263,12 @@ export function handleBeaconDisconnect(input: {
     }
   }
 
-  // Defensive cleanup if stream still lingered by streamId
+  // Defensive cleanup if stream still lingered by streamId owned by this user
   if (!cleaned && input.streamId && liveStreams.has(input.streamId)) {
     const entry = liveStreams.get(input.streamId)!;
+    if (input.userId && entry.session.hostUserId !== input.userId) {
+      return { cleaned: false };
+    }
     const hostConn = clients.get(entry.session.hostSocketId);
     if (hostConn) {
       cleanupHostStream(

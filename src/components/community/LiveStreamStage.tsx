@@ -12,6 +12,7 @@ import {
   Radio,
   RefreshCw,
   Send,
+  ShieldCheck,
   Sparkles,
   Video,
   VideoOff,
@@ -54,6 +55,8 @@ export function LiveStreamStage() {
     hostLocalStream,
     hostMicOn,
     hostCamOn,
+    noiseLockEnabled,
+    toggleNoiseLock,
     watchingLive,
     viewerRemoteStream,
     liveConnectionState,
@@ -425,9 +428,26 @@ export function LiveStreamStage() {
                     </div>
                   </div>
 
-                  <div className="apple-inset p-3 text-[11px] text-[var(--text-secondary)] leading-relaxed space-y-1">
+                  <div className="apple-inset p-3 text-[11px] text-[var(--text-secondary)] leading-relaxed space-y-2">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--border-hairline)]">
+                      <span className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#10B981]" />
+                        <span>Khóa Tiếng Ồn Studio (Noise Lock)</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={toggleNoiseLock}
+                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold transition-colors ${
+                          noiseLockEnabled
+                            ? 'bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/35'
+                            : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-hairline)]'
+                        }`}
+                      >
+                        {noiseLockEnabled ? 'Đang Bật' : 'Đang Tắt'}
+                      </button>
+                    </div>
                     <div>
-                      Bạn có thể chuyển đổi linh hoạt giữa Camera, Chia sẻ Màn hình, Màn + Cam PiP hoặc Demo Studio ngay cả khi đang phát Live.
+                      Lọc tạp âm quạt, bàn phím & chống hú vọng realtime khi lên sóng trực tiếp.
                     </div>
                     <div className="font-semibold text-[#EF4444]">
                       ⏱ Thời lượng tối đa: 02:00 / phiên để tối ưu đường truyền cho nhiều người xem.
@@ -483,6 +503,12 @@ export function LiveStreamStage() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {noiseLockEnabled && (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#10B981]/20 border border-[#10B981]/40 text-[#34D399] text-[10.5px] font-bold">
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>Khóa Ồn</span>
+                  </span>
+                )}
                 <span className="px-3 py-1 rounded-full bg-white/10 text-xs font-semibold flex items-center gap-1.5 tabular-nums">
                   <Eye className="w-3.5 h-3.5" />
                   {activeSession.viewerCount} người xem
@@ -618,6 +644,20 @@ export function LiveStreamStage() {
                       >
                         {hostCamOn ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5" />}
                         <span>{hostCamOn ? 'Hình' : 'Tắt Hình'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={toggleNoiseLock}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                          noiseLockEnabled
+                            ? 'bg-[#10B981]/25 border-[#10B981]/50 text-[#34D399]'
+                            : 'bg-white/10 border-transparent text-white/75'
+                        }`}
+                        title="Bật/tắt bộ lọc khóa tiếng ồn micro (Noise Lock DSP)"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>{noiseLockEnabled ? 'Khóa Ồn: Bật' : 'Khóa Ồn: Tắt'}</span>
                       </button>
 
                       {SOURCE_MODES.map((m) => {

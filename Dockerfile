@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     ca-certificates \
   && fc-cache -f \
-  && pip3 install --no-cache-dir --break-system-packages yt-dlp edge-tts gTTS \
+  && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default,curl-cffi]" edge-tts gTTS \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import { getProject, listPublishJobs, upsertPublishJob } from '../store.js';
+import { getProject, getProjectOwnerId, listPublishJobs, upsertPublishJob } from '../store.js';
 import type { PublishJob } from '../types.js';
 import { uploadToTiktok } from './tiktokService.js';
 import { uploadToYoutube } from './youtubeService.js';
@@ -17,9 +17,13 @@ export async function executePublishJob(job: PublishJob): Promise<PublishJob> {
     if (!project) {
       throw new Error('Không tìm thấy dự án để đăng.');
     }
+    const ownerId = job.ownerUserId || getProjectOwnerId(job.projectId) || '';
+    if (!ownerId) {
+      throw new Error('Không xác định được chủ sở hữu OAuth cho tác vụ đăng kênh này.');
+    }
 
     if (job.platform === 'youtube') {
-      const res = await uploadToYoutube(project, {
+      const res = await uploadToYoutube(project, ownerId, {
         privacyStatus: job.privacyStatus,
         scheduledAt: job.scheduledAt,
       });
@@ -30,7 +34,7 @@ export async function executePublishJob(job: PublishJob): Promise<PublishJob> {
         remoteUrl: res.url,
       });
     } else {
-      const res = await uploadToTiktok(project, {
+      const res = await uploadToTiktok(project, ownerId, {
         mode: job.tiktokMode || 'inbox_draft',
         privacyStatus: job.privacyStatus,
       });
@@ -54,6 +58,7 @@ export async function executePublishJob(job: PublishJob): Promise<PublishJob> {
 }
 
 export async function createAndMaybeRunPublishJob(input: {
+  ownerUserId?: string;
   projectId: string;
   platform: 'youtube' | 'tiktok';
   mode: 'now' | 'schedule';
@@ -65,9 +70,11 @@ export async function createAndMaybeRunPublishJob(input: {
   if (!project) {
     throw new Error('Dự án không tồn tại.');
   }
+  const resolvedOwner = input.ownerUserId || getProjectOwnerId(project.id) || undefined;
   const now = new Date().toISOString();
   const job: PublishJob = {
     id: uuid(),
+    ownerUserId: resolvedOwner,
     projectId: project.id,
     projectTitle: project.seo?.youtubeTitle || project.title,
     platform: input.platform,

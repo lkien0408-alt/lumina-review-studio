@@ -9,6 +9,7 @@ import {
   MonitorUp,
   PhoneOff,
   Send,
+  ShieldCheck,
   Users,
   Video,
   VideoOff,
@@ -234,6 +235,8 @@ export function GroupRoomStage() {
     roomMicOn,
     roomCamOn,
     roomScreenSharing,
+    noiseLockEnabled,
+    toggleNoiseLock,
     leaveGroupRoom,
     toggleRoomMic,
     toggleRoomCam,
@@ -470,6 +473,19 @@ export function GroupRoomStage() {
           >
             {roomCamOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
             <span>{roomCamOn ? 'Cam Bật' : 'Cam Tắt'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleNoiseLock}
+            className={`px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+              noiseLockEnabled
+                ? 'bg-[#10B981]/25 border-[#10B981]/50 text-[#34D399]'
+                : 'bg-white/10 border-transparent text-white/75'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>{noiseLockEnabled ? 'Khóa Ồn: Bật' : 'Khóa Ồn: Tắt'}</span>
           </button>
 
           <button

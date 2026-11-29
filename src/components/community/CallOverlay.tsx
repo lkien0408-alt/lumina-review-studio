@@ -8,6 +8,7 @@ import {
   MonitorUp,
   Phone,
   PhoneOff,
+  ShieldCheck,
   Video,
   VideoOff,
 } from 'lucide-react';
@@ -28,6 +29,8 @@ export function CallOverlay() {
     callConnectionState,
     localCallStream,
     remoteCallStream,
+    noiseLockEnabled,
+    toggleNoiseLock,
     acceptIncomingCall,
     rejectIncomingCall,
     endActiveCall,
@@ -245,6 +248,22 @@ export function CallOverlay() {
                   title="Chia sẻ màn hình"
                 >
                   <MonitorUp className="w-5 h-5" />
+                </button>
+              )}
+
+              {!minimized && (
+                <button
+                  type="button"
+                  onClick={toggleNoiseLock}
+                  className={`px-3 h-11 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                    noiseLockEnabled
+                      ? 'bg-[#10B981]/25 border-[#10B981]/50 text-[#34D399]'
+                      : 'bg-white/10 border-transparent text-white/75'
+                  }`}
+                  title="Bật/tắt bộ lọc khóa tiếng ồn micro"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span className="hidden sm:inline">{noiseLockEnabled ? 'Khóa Ồn: Bật' : 'Khóa Ồn: Tắt'}</span>
                 </button>
               )}
 

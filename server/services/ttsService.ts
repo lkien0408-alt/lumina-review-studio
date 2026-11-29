@@ -12,6 +12,12 @@ import {
 } from '../store.js';
 import type { EmotionType, OutputLanguage, Project, SceneItem, TtsEngine } from '../types.js';
 import { execProcess, getFfmpegPath, probeDuration } from './mediaService.js';
+import {
+  GEMINI_TTS_MODELS,
+  isModelOnCooldown,
+  markModelCooldown,
+  resolveGeminiApiKeys,
+} from './geminiClient.js';
 import { LANGUAGE_META } from './scriptService.js';
 
 export interface VoiceOption {
@@ -312,6 +318,40 @@ async function applyVocalMastering(
   }
 }
 
+function wrapPcmAsWav(pcmBuf: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
+  const header = Buffer.alloc(44);
+  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+  const blockAlign = (channels * bitsPerSample) / 8;
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcmBuf.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcmBuf.length, 40);
+  return Buffer.concat([header, pcmBuf]);
+}
+
+function decodeGeminiAudioPayload(base64Data: string, mimeType = ''): { ext: 'wav' | 'mp3'; buffer: Buffer } {
+  const rawBuf = Buffer.from(base64Data, 'base64');
+  const head4 = rawBuf.subarray(0, 4).toString('ascii');
+  if (head4 === 'RIFF') {
+    return { ext: 'wav', buffer: rawBuf };
+  }
+  if (mimeType.includes('mpeg') || mimeType.includes('mp3') || head4.startsWith('ID3')) {
+    return { ext: 'mp3', buffer: rawBuf };
+  }
+  const rateMatch = mimeType.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, Number(rateMatch[1]))) : 24000;
+  return { ext: 'wav', buffer: wrapPcmAsWav(rawBuf, sampleRate, 1, 16) };
+}
+
 async function synthesizeWithGemini(
   scene: SceneItem,
   index: number,
@@ -321,67 +361,83 @@ async function synthesizeWithGemini(
   lang: OutputLanguage,
 ): Promise<string> {
   const settings = getSettings();
-  const apiKey = settings.geminiApiKey?.trim();
-  if (!apiKey) {
+  const keys = resolveGeminiApiKeys(settings.geminiApiKey);
+  if (keys.length === 0) {
     throw new Error('Chưa kích hoạt AI Lumina Voice trên hệ thống.');
   }
 
-  const client = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
   const emotionStyle = EMOTION_STYLE_MAP[scene.emotion] || EMOTION_STYLE_MAP.warm;
   const langMeta = LANGUAGE_META[lang] || LANGUAGE_META['vi-VN'];
   const fullStyle = `${baseStylePrompt || `Speak in natural, warm, conversational ${langMeta.nativeName} like a human YouTube creator. Relaxed authentic cadence, never robotic.`} Language: ${langMeta.nativeName} (${lang}). Mood: ${emotionStyle}.`;
+  const cleanSpeech = stripTagsForNonGemini(scene.narration) || scene.narration;
 
-  let interaction: { output_audio?: { data?: string } } | null = null;
   let lastErr: unknown;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    try {
-      interaction = (await client.interactions.create({
-        model: 'gemini-3.8-flash-tts',
-        input: [
-          {
-            type: 'user_input',
-            content: [
+  for (const activeKey of keys) {
+    const client = new GoogleGenAI({ apiKey: activeKey, apiVersion: 'v1beta' });
+    const readyModels = GEMINI_TTS_MODELS.filter((m) => !isModelOnCooldown(activeKey, m));
+    const modelsToTry = readyModels.length > 0 ? readyModels : [...GEMINI_TTS_MODELS];
+
+    for (const ttsModel of modelsToTry) {
+      try {
+        if (ttsModel === 'gemini-3.8-flash-tts') {
+          const interaction = (await client.interactions.create({
+            model: ttsModel,
+            input: [
               {
-                type: 'text',
-                text: scene.narration,
-                annotations: [
+                type: 'user_input',
+                content: [
                   {
-                    type: 'speech_metadata',
-                    style: fullStyle,
+                    type: 'text',
+                    text: scene.narration,
+                    annotations: [{ type: 'speech_metadata', style: fullStyle }],
                   },
                 ],
               },
             ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [{ voice: voiceId || 'Sulafat', language: lang }],
-        },
-      })) as { output_audio?: { data?: string } };
-      break;
-    } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (attempt < 3 && /unusable|fetch failed|ECONNRESET|timeout|503|429/i.test(msg)) {
-        await new Promise((r) => setTimeout(r, 400 * attempt));
-        continue;
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [{ voice: voiceId || 'Sulafat', language: lang }],
+            },
+          })) as { output_audio?: { data?: string; mime_type?: string } };
+          if (interaction.output_audio?.data) {
+            const decoded = decodeGeminiAudioPayload(
+              interaction.output_audio.data,
+              interaction.output_audio.mime_type || '',
+            );
+            const rawPath = path.join(ttsDir, `scene_${index}_raw.${decoded.ext}`);
+            fs.writeFileSync(rawPath, decoded.buffer);
+            return rawPath;
+          }
+        } else {
+          const gcRes = await client.models.generateContent({
+            model: ttsModel,
+            contents: `Read aloud expressively in ${langMeta.nativeName} (${emotionStyle}):\n\n${cleanSpeech}`,
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: voiceId || 'Sulafat' },
+                },
+              },
+            },
+          });
+          const inlineData = gcRes.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+          if (inlineData?.data) {
+            const decoded = decodeGeminiAudioPayload(inlineData.data, inlineData.mimeType || '');
+            const rawPath = path.join(ttsDir, `scene_${index}_raw.${decoded.ext}`);
+            fs.writeFileSync(rawPath, decoded.buffer);
+            return rawPath;
+          }
+        }
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        markModelCooldown(activeKey, ttsModel, msg);
       }
-      throw err;
     }
   }
-  if (!interaction) {
-    throw lastErr instanceof Error ? lastErr : new Error('AI Lumina Voice lỗi kết nối.');
-  }
 
-  const base64Audio = interaction.output_audio?.data;
-  if (!base64Audio) {
-    throw new Error('AI Lumina Voice không trả về dữ liệu audio.');
-  }
-
-  const rawPath = path.join(ttsDir, `scene_${index}_raw.wav`);
-  fs.writeFileSync(rawPath, Buffer.from(base64Audio, 'base64'));
-  return rawPath;
+  throw lastErr instanceof Error ? lastErr : new Error('AI Lumina Voice hiện đang quá tải tạm thời.');
 }
 
 async function synthesizeWithElevenLabs(
@@ -537,16 +593,35 @@ export async function generateProjectVoiceover(project: Project): Promise<{
     );
     rawFiles.push(...edgeRes);
   } else if (engineUsed === 'gemini') {
-    for (let i = 0; i < project.scenes.length; i++) {
-      const rawPath = await synthesizeWithGemini(
-        project.scenes[i],
-        i,
-        ttsDir,
-        project.voiceConfig.voiceId,
-        project.voiceConfig.stylePrompt,
-        lang,
+    try {
+      for (let i = 0; i < project.scenes.length; i++) {
+        const rawPath = await synthesizeWithGemini(
+          project.scenes[i],
+          i,
+          ttsDir,
+          project.voiceConfig.voiceId,
+          project.voiceConfig.stylePrompt,
+          lang,
+        );
+        rawFiles.push({ rawPath, words: [] });
+      }
+    } catch (gemErr) {
+      console.warn(
+        '[TTS Gemini Fallback -> Edge Neural]',
+        gemErr instanceof Error ? gemErr.message : String(gemErr),
       );
-      rawFiles.push({ rawPath, words: [] });
+      rawFiles.length = 0;
+      engineUsed = 'edge';
+      fallbackNotice = `AI Lumina Voice đang quá tải tạm thời — tự động dùng giọng Neural Studio (${LANGUAGE_META[lang]?.nativeName || lang}).`;
+      const edgeRes = await synthesizeAllWithEdge(
+        project.scenes,
+        ttsDir,
+        resolveEdgeVoiceForLanguage(project.voiceConfig.voiceId, lang),
+        lang,
+        project.voiceConfig.rate,
+        project.voiceConfig.pitch,
+      );
+      rawFiles.push(...edgeRes);
     }
   } else {
     for (let i = 0; i < project.scenes.length; i++) {

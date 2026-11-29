@@ -15,11 +15,13 @@ import {
   applySenderBitrateCap,
   createAvatarFallbackStream,
   createDemoLiveStream,
+  createNoiseLockedStream,
   createPeerConnection,
   createPipLiveStream,
   loadIceServers,
   playIncomingRingtone,
   stopMediaStream,
+  type NoiseLockHandle,
 } from '../lib/webrtc';
 import type {
   AttachedProjectCard,
@@ -169,6 +171,10 @@ interface CommunityContextValue {
   ) => void;
   sendTyping: (channelId: string, isTyping: boolean) => void;
 
+  // Noise Lock DSP (Mic background noise gate + highpass/lowpass/compressor)
+  noiseLockEnabled: boolean;
+  toggleNoiseLock: () => void;
+
   // 1-to-1 WebRTC Calling
   incomingCall: IncomingCallState | null;
   activeCall: ActiveCallState | null;
@@ -286,8 +292,15 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   const [roomMicOn, setRoomMicOn] = useState(true);
   const [roomCamOn, setRoomCamOn] = useState(true);
   const [roomScreenSharing, setRoomScreenSharing] = useState(false);
+  const [noiseLockEnabled, setNoiseLockEnabled] = useState(true);
 
   // Mutable Refs for async WS & WebRTC callbacks
+  const noiseLockEnabledRef = useRef(true);
+  noiseLockEnabledRef.current = noiseLockEnabled;
+  const callNoiseLockRef = useRef<NoiseLockHandle | null>(null);
+  const hostNoiseLockRef = useRef<NoiseLockHandle | null>(null);
+  const roomNoiseLockRef = useRef<NoiseLockHandle | null>(null);
+  const prevAuthUidRef = useRef<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const wsAuthedRef = useRef(false);
   const wsConnectTriggerRef = useRef<(() => void) | null>(null);
@@ -364,6 +377,45 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Cleanup helpers
+  const clearNoiseLockHandle = useCallback((ref: { current: NoiseLockHandle | null }) => {
+    const h = ref.current;
+    if (!h) return;
+    ref.current = null;
+    try {
+      h.cleanup();
+    } catch {
+      // ignore
+    }
+    if (h.rawStream !== h.stream) {
+      stopMediaStream(h.rawStream);
+    }
+  }, []);
+
+  const wrapNoiseLocked = useCallback(
+    (ref: { current: NoiseLockHandle | null }, rawStream: MediaStream): MediaStream => {
+      clearNoiseLockHandle(ref);
+      const handle = createNoiseLockedStream(rawStream, noiseLockEnabledRef.current);
+      ref.current = handle;
+      return handle.stream;
+    },
+    [clearNoiseLockHandle],
+  );
+
+  const toggleNoiseLock = useCallback(() => {
+    const next = !noiseLockEnabledRef.current;
+    noiseLockEnabledRef.current = next;
+    setNoiseLockEnabled(next);
+    callNoiseLockRef.current?.setEnabled(next);
+    hostNoiseLockRef.current?.setEnabled(next);
+    roomNoiseLockRef.current?.setEnabled(next);
+    notify(
+      next
+        ? 'Đã bật Khóa Tiếng Ồn Studio (lọc tạp âm + chống vọng).'
+        : 'Đã tắt Khóa Tiếng Ồn (giữ âm thanh gốc từ micro).',
+      'success',
+    );
+  }, [notify]);
+
   const teardownCallMedia = useCallback(() => {
     if (ringtoneStopRef.current) {
       ringtoneStopRef.current();
@@ -377,6 +429,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       }
       callPcRef.current = null;
     }
+    clearNoiseLockHandle(callNoiseLockRef);
     stopMediaStream(callLocalStreamRef.current);
     callLocalStreamRef.current = null;
     callPendingIceRef.current = [];
@@ -388,7 +441,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     setRemoteCallStream(null);
     setActiveCall(null);
     setIncomingCall(null);
-  }, []);
+  }, [clearNoiseLockHandle]);
 
   const teardownHostLive = useCallback(() => {
     for (const pc of hostPcMapRef.current.values()) {
@@ -404,12 +457,13 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       hostDemoCleanupRef.current();
       hostDemoCleanupRef.current = null;
     }
+    clearNoiseLockHandle(hostNoiseLockRef);
     stopMediaStream(hostLocalStreamRef.current);
     hostLocalStreamRef.current = null;
     hostingLiveRef.current = null;
     setHostLocalStream(null);
     setHostingLive(null);
-  }, []);
+  }, [clearNoiseLockHandle]);
 
   const teardownViewerLive = useCallback(() => {
     if (liveWatchdogRef.current) {
@@ -442,6 +496,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     }
     roomPcMapRef.current.clear();
     roomPendingIceRef.current.clear();
+    clearNoiseLockHandle(roomNoiseLockRef);
     stopMediaStream(roomLocalStreamRef.current);
     roomLocalStreamRef.current = null;
     activeRoomRef.current = null;
@@ -449,7 +504,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     setRoomRemoteStreams({});
     setActiveRoom(null);
     setRoomScreenSharing(false);
-  }, []);
+  }, [clearNoiseLockHandle]);
 
   const buildCallPeerConnection = useCallback(
     async (callId: string, peerSocketId: string, stream: MediaStream) => {
@@ -630,11 +685,17 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const sid = String(msg.socketId || '');
           socketIdRef.current = sid;
           setSocketId(sid);
+          const serverProfile = msg.profile as CommunityProfile | undefined;
+          if (serverProfile?.userId) {
+            profileRef.current = serverProfile;
+            setProfile(serverProfile);
+          }
           const users = (msg.onlineUsers as OnlineUser[]) || [];
           setOnlineUsers(users);
           rememberUsers(users);
           setLiveStreams((msg.liveStreams as LiveStreamSession[]) || []);
           setGroupRooms((msg.groupRooms as GroupCallRoom[]) || []);
+          loadIceServers().catch(() => {});
           return;
         }
 
@@ -1006,6 +1067,15 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
               onConnectionStateChange: (state) => {
                 setLiveConnectionState(state);
               },
+              onIceConnectionStateChange: (iceState) => {
+                if (iceState === 'failed' && watchingLiveRef.current?.id === streamId) {
+                  window.setTimeout(() => {
+                    if (watchingLiveRef.current?.id === streamId) {
+                      sendWs({ type: 'live:request-offer', streamId });
+                    }
+                  }, 1200);
+                }
+              },
             });
             viewerPcRef.current = pc;
           }
@@ -1227,6 +1297,9 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       };
 
       ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         wsAuthedRef.current = false;
         setWsConnected(false);
         setSocketId(null);
@@ -1238,7 +1311,14 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       };
     };
 
-    wsConnectTriggerRef.current = connect;
+    wsConnectTriggerRef.current = () => {
+      if (reconnectTimer) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+      backoffMs = 800;
+      connect();
+    };
     connect();
     return () => {
       disposed = true;
@@ -1309,9 +1389,33 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     notify(`Đang dùng danh tính tab riêng: ${fresh.displayName}`, 'success');
   }, [sendWs, notify]);
 
-  // Keep Community identity synchronized whenever the user logs in / edits profile via Auth
+  // Keep Community identity & WS HTTP-cookie auth synchronized whenever user logs in/out
   useEffect(() => {
-    if (!authUser) return;
+    const nextUid = authUser?.userId || null;
+    const prevUid = prevAuthUidRef.current;
+    prevAuthUidRef.current = nextUid;
+
+    if (!authUser) {
+      if (prevUid) {
+        const fresh = createFreshProfile();
+        setProfile(fresh);
+        profileRef.current = fresh;
+        try {
+          localStorage.removeItem(LOCAL_PROFILE_KEY);
+          sessionStorage.removeItem(TAB_PROFILE_KEY);
+        } catch {
+          // ignore
+        }
+        try {
+          wsRef.current?.close();
+        } catch {
+          // ignore
+        }
+        wsConnectTriggerRef.current?.();
+      }
+      return;
+    }
+
     try {
       if (sessionStorage.getItem(TAB_PROFILE_KEY)) return;
     } catch {
@@ -1335,7 +1439,18 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
-    sendWs({ type: 'auth', profile: synced });
+
+    if (prevUid !== nextUid) {
+      // Reconnect WebSocket so HTTP upgrade carries fresh HttpOnly lumina_session cookie
+      try {
+        wsRef.current?.close();
+      } catch {
+        // ignore
+      }
+      wsConnectTriggerRef.current?.();
+    } else {
+      sendWs({ type: 'auth', profile: synced });
+    }
   }, [authUser, sendWs]);
 
   // ---- Feed Actions ----
@@ -1559,17 +1674,18 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       }
 
       const callId = generateUuid();
-      callLocalStreamRef.current = stream;
-      setLocalCallStream(stream);
-      await buildCallPeerConnection(callId, targetUser.socketId, stream);
+      const lockedStream = wrapNoiseLocked(callNoiseLockRef, stream);
+      callLocalStreamRef.current = lockedStream;
+      setLocalCallStream(lockedStream);
+      await buildCallPeerConnection(callId, targetUser.socketId, lockedStream);
       const nextCall: ActiveCallState = {
         callId,
         callType: effectiveType,
         peerSocketId: targetUser.socketId,
         peerUser: targetUser,
         status: 'ringing',
-        micOn: stream.getAudioTracks().some((t) => t.enabled),
-        camOn: stream.getVideoTracks().some((t) => t.enabled),
+        micOn: lockedStream.getAudioTracks().some((t) => t.enabled),
+        camOn: lockedStream.getVideoTracks().some((t) => t.enabled),
         screenSharing: false,
       };
       activeCallRef.current = nextCall;
@@ -1583,7 +1699,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         callType: effectiveType,
       });
     },
-    [ensureWsReady, openDmWith, stopAllMedia, buildCallPeerConnection, sendWs, notify],
+    [ensureWsReady, openDmWith, stopAllMedia, wrapNoiseLocked, buildCallPeerConnection, sendWs, notify],
   );
 
   const acceptIncomingCall = useCallback(async () => {
@@ -1618,8 +1734,9 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    callLocalStreamRef.current = stream;
-    setLocalCallStream(stream);
+    const lockedStream = wrapNoiseLocked(callNoiseLockRef, stream);
+    callLocalStreamRef.current = lockedStream;
+    setLocalCallStream(lockedStream);
     incomingCallRef.current = null;
     setIncomingCall(null);
     const nextCall: ActiveCallState = {
@@ -1628,15 +1745,15 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       peerSocketId: inc.fromSocketId,
       peerUser: inc.fromUser,
       status: 'connecting',
-      micOn: stream.getAudioTracks().some((t) => t.enabled),
-      camOn: camEnabled && stream.getVideoTracks().some((t) => t.enabled),
+      micOn: lockedStream.getAudioTracks().some((t) => t.enabled),
+      camOn: camEnabled && lockedStream.getVideoTracks().some((t) => t.enabled),
       screenSharing: false,
     };
     activeCallRef.current = nextCall;
     setActiveCall(nextCall);
-    await buildCallPeerConnection(inc.callId, inc.fromSocketId, stream);
+    await buildCallPeerConnection(inc.callId, inc.fromSocketId, lockedStream);
     sendWs({ type: 'call:accept', callId: inc.callId, toSocketId: inc.fromSocketId });
-  }, [ensureWsReady, stopAllMedia, buildCallPeerConnection, sendWs, notify]);
+  }, [ensureWsReady, stopAllMedia, wrapNoiseLocked, buildCallPeerConnection, sendWs, notify]);
 
   const rejectIncomingCall = useCallback(() => {
     const inc = incomingCallRef.current;
@@ -1673,6 +1790,9 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     if (!stream) return;
     const nextEnabled = !stream.getAudioTracks().some((t) => t.enabled);
     for (const track of stream.getAudioTracks()) track.enabled = nextEnabled;
+    for (const track of callNoiseLockRef.current?.rawStream.getAudioTracks() || []) {
+      track.enabled = nextEnabled;
+    }
     setActiveCall((prev) => (prev ? { ...prev, micOn: nextEnabled } : prev));
   }, []);
 
@@ -1833,11 +1953,12 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const lockedStream = wrapNoiseLocked(hostNoiseLockRef, stream);
       hostDemoCleanupRef.current = cleanup;
-      hostLocalStreamRef.current = stream;
-      setHostLocalStream(stream);
-      setHostMicOn(stream.getAudioTracks().some((t) => t.enabled));
-      setHostCamOn(stream.getVideoTracks().some((t) => t.enabled));
+      hostLocalStreamRef.current = lockedStream;
+      setHostLocalStream(lockedStream);
+      setHostMicOn(lockedStream.getAudioTracks().some((t) => t.enabled));
+      setHostCamOn(lockedStream.getVideoTracks().some((t) => t.enabled));
 
       sendWs({
         type: 'live:start',
@@ -1846,7 +1967,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         sourceMode: opts.sourceMode,
       });
     },
-    [ensureWsReady, stopAllMedia, teardownHostLive, acquireLiveStreamBundle, sendWs, notify],
+    [ensureWsReady, stopAllMedia, teardownHostLive, acquireLiveStreamBundle, wrapNoiseLocked, sendWs, notify],
   );
 
   const switchLiveSource = useCallback(
@@ -1876,8 +1997,15 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const nextVideo = nextStream.getVideoTracks()[0];
-      const nextAudio = nextStream.getAudioTracks()[0];
+      const rawNextStream = nextStream;
+      if (hostDemoCleanupRef.current) {
+        hostDemoCleanupRef.current();
+        hostDemoCleanupRef.current = null;
+      }
+      const prevStream = hostLocalStreamRef.current;
+      const lockedNextStream = wrapNoiseLocked(hostNoiseLockRef, rawNextStream);
+      const nextVideo = lockedNextStream.getVideoTracks()[0];
+      const nextAudio = lockedNextStream.getAudioTracks()[0];
       for (const [viewerSid, pc] of hostPcMapRef.current.entries()) {
         let needsRenegotiate = false;
         const senders = pc.getSenders();
@@ -1886,7 +2014,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           if (vSender) {
             await vSender.replaceTrack(nextVideo).catch(() => {});
           } else {
-            pc.addTrack(nextVideo, nextStream);
+            pc.addTrack(nextVideo, lockedNextStream);
             needsRenegotiate = true;
           }
         }
@@ -1895,7 +2023,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           if (aSender) {
             await aSender.replaceTrack(nextAudio).catch(() => {});
           } else {
-            pc.addTrack(nextAudio, nextStream);
+            pc.addTrack(nextAudio, lockedNextStream);
             needsRenegotiate = true;
           }
         }
@@ -1910,20 +2038,16 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      if (hostDemoCleanupRef.current) {
-        hostDemoCleanupRef.current();
-        hostDemoCleanupRef.current = null;
-      }
-      stopMediaStream(hostLocalStreamRef.current);
+      stopMediaStream(prevStream);
       hostDemoCleanupRef.current = nextCleanup;
-      hostLocalStreamRef.current = nextStream;
-      setHostLocalStream(nextStream);
-      setHostMicOn(nextStream.getAudioTracks().some((t) => t.enabled));
-      setHostCamOn(nextStream.getVideoTracks().some((t) => t.enabled));
+      hostLocalStreamRef.current = lockedNextStream;
+      setHostLocalStream(lockedNextStream);
+      setHostMicOn(lockedNextStream.getAudioTracks().some((t) => t.enabled));
+      setHostCamOn(lockedNextStream.getVideoTracks().some((t) => t.enabled));
       setHostingLive((prev) => (prev ? { ...prev, sourceMode: nextMode } : prev));
       sendWs({ type: 'live:source-updated', streamId: live.id, sourceMode: nextMode });
     },
-    [acquireLiveStreamBundle, sendWs, notify],
+    [acquireLiveStreamBundle, wrapNoiseLocked, sendWs, notify],
   );
 
   const toggleLiveMic = useCallback(() => {
@@ -1931,6 +2055,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     if (!stream) return;
     const next = !stream.getAudioTracks().some((t) => t.enabled);
     for (const t of stream.getAudioTracks()) t.enabled = next;
+    for (const t of hostNoiseLockRef.current?.rawStream.getAudioTracks() || []) t.enabled = next;
     setHostMicOn(next);
   }, []);
 
@@ -2043,13 +2168,14 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       stopAllMedia();
       teardownGroupRoom();
       const { stream, cam, mic } = await acquireRoomLocalMedia(opts.withVideo !== false);
-      roomLocalStreamRef.current = stream;
-      setRoomLocalStream(stream);
+      const locked = stream ? wrapNoiseLocked(roomNoiseLockRef, stream) : null;
+      roomLocalStreamRef.current = locked;
+      setRoomLocalStream(locked);
       setRoomCamOn(cam);
       setRoomMicOn(mic);
       sendWs({ type: 'room:create', name: opts.name, topic: opts.topic, camOn: cam });
     },
-    [ensureWsReady, stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, sendWs, notify],
+    [ensureWsReady, stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, wrapNoiseLocked, sendWs, notify],
   );
 
   const joinGroupRoom = useCallback(
@@ -2062,13 +2188,14 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       stopAllMedia();
       teardownGroupRoom();
       const { stream, cam, mic } = await acquireRoomLocalMedia(withVideo);
-      roomLocalStreamRef.current = stream;
-      setRoomLocalStream(stream);
+      const locked = stream ? wrapNoiseLocked(roomNoiseLockRef, stream) : null;
+      roomLocalStreamRef.current = locked;
+      setRoomLocalStream(locked);
       setRoomCamOn(cam);
       setRoomMicOn(mic);
       sendWs({ type: 'room:join', roomId, camOn: cam });
     },
-    [ensureWsReady, stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, sendWs, notify],
+    [ensureWsReady, stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, wrapNoiseLocked, sendWs, notify],
   );
 
   const leaveGroupRoom = useCallback(() => {
@@ -2083,6 +2210,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     if (!stream) return;
     const next = !stream.getAudioTracks().some((t) => t.enabled);
     for (const t of stream.getAudioTracks()) t.enabled = next;
+    for (const t of roomNoiseLockRef.current?.rawStream.getAudioTracks() || []) t.enabled = next;
     setRoomMicOn(next);
     if (activeRoomRef.current) {
       sendWs({ type: 'room:media-state', roomId: activeRoomRef.current.id, micOn: next, camOn: roomCamOn });
@@ -2281,6 +2409,8 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     knownUsers,
     sendChatMessage,
     sendTyping,
+    noiseLockEnabled,
+    toggleNoiseLock,
     incomingCall,
     activeCall,
     callConnectionState,

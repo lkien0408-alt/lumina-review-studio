@@ -50,8 +50,6 @@ export function PublishStep() {
   const [submitting, setSubmitting] = useState(false);
   const [generatingSeo, setGeneratingSeo] = useState(false);
   const [connectingPlat, setConnectingPlat] = useState<'youtube' | 'tiktok' | null>(null);
-  const [ytHandleDraft, setYtHandleDraft] = useState('');
-  const [ttHandleDraft, setTtHandleDraft] = useState('');
 
   const projectSync = `${project.id}:${project.updatedAt}`;
   const [lastSync, setLastSync] = useState(projectSync);
@@ -149,47 +147,14 @@ export function PublishStep() {
     }
   }
 
-  async function handleOneClickConnect(plat: 'youtube' | 'tiktok') {
-    if (plat === 'youtube' && settings?.youtubeConfigured) {
-      try {
-        const res = await api.getYoutubeAuthUrl();
-        window.open(res.url, 'youtube-oauth', 'width=560,height=700');
-        return;
-      } catch {
-        // fall through to quick link
-      }
-    }
-    if (plat === 'tiktok' && settings?.tiktokConfigured) {
-      try {
-        const res = await api.getTiktokAuthUrl();
-        window.open(res.url, 'tiktok-oauth', 'width=560,height=700');
-        return;
-      } catch {
-        // fall through to quick link
-      }
-    }
-
+  async function handleOAuthConnect(plat: 'youtube' | 'tiktok') {
     setConnectingPlat(plat);
     try {
-      if (plat === 'youtube') {
-        const res = await api.quickConnectYoutube(ytHandleDraft);
-        setSettings(res.settings);
-        setYtHandleDraft('');
-        notify(
-          `Đã tự động kết nối YouTube: ${res.settings.youtubeChannel?.channelTitle || 'YouTube'}!`,
-          'success',
-        );
-      } else {
-        const res = await api.quickConnectTiktok(ttHandleDraft);
-        setSettings(res.settings);
-        setTtHandleDraft('');
-        notify(
-          `Đã tự động kết nối TikTok: ${res.settings.tiktokAccount?.displayName || 'TikTok'}!`,
-          'success',
-        );
-      }
+      const res = plat === 'youtube' ? await api.getYoutubeAuthUrl() : await api.getTiktokAuthUrl();
+      window.open(res.url, `${plat}-oauth`, 'width=560,height=700');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không kết nối được kênh', 'error');
+      notify(err instanceof Error ? err.message : `Không thể mở đăng nhập OAuth ${plat.toUpperCase()}`, 'error');
+      setSettingsOpen(true);
     } finally {
       setConnectingPlat(null);
     }
@@ -432,23 +397,21 @@ export function PublishStep() {
                 <div className="min-w-0">
                   <p className="text-xs font-semibold truncate">
                     {settings?.youtubeConnected
-                      ? settings.youtubeChannel?.channelTitle || 'YouTube Đã Kết Nối'
+                      ? settings.youtubeChannel?.channelTitle || 'YouTube OAuth Đã Kết Nối'
                       : 'Kênh YouTube Shorts / Video'}
                   </p>
                   <p className="text-[11px] text-[var(--text-secondary)] truncate">
                     {settings?.youtubeConnected
-                      ? `${settings.youtubeChannel?.channelHandle || 'Sẵn sàng'} • ${
-                          settings.youtubeChannel?.connectionMode === 'oauth'
-                            ? 'OAuth Tự Động'
-                            : 'Liên kết 1-Chạm'
-                        }`
-                      : 'Bấm Kết nối 1-Chạm để lấy kênh tự động'}
+                      ? 'Đã xác thực OAuth 2.0 riêng tư cho tài khoản của bạn'
+                      : settings?.youtubeConfigured
+                        ? 'Bấm để đăng nhập Google / YouTube OAuth 2.0 thật'
+                        : 'Admin chưa cấu hình Google OAuth App Client ID/Secret'}
                   </p>
                 </div>
               </div>
               {settings?.youtubeConnected ? (
                 <a
-                  href="https://studio.youtube.com"
+                  href={settings.youtubeChannel?.channelUrl || 'https://studio.youtube.com'}
                   target="_blank"
                   rel="noreferrer"
                   onClick={() => {
@@ -465,27 +428,18 @@ export function PublishStep() {
                 <button
                   type="button"
                   disabled={connectingPlat === 'youtube'}
-                  onClick={() => handleOneClickConnect('youtube')}
+                  onClick={() => handleOAuthConnect('youtube')}
                   className="apple-btn-primary px-3 py-1.5 text-xs flex items-center gap-1 shrink-0"
                 >
                   {connectingPlat === 'youtube' ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
                   ) : (
-                    <Sparkles className="w-3 h-3" />
+                    <Youtube className="w-3 h-3" />
                   )}
-                  <span>Kết nối</span>
+                  <span>{settings?.youtubeConfigured ? 'Đăng nhập OAuth' : 'Cấu hình OAuth'}</span>
                 </button>
               )}
             </div>
-            {!settings?.youtubeConnected && (
-              <input
-                type="text"
-                value={ytHandleDraft}
-                onChange={(e) => setYtHandleDraft(e.target.value)}
-                placeholder="@tenkenh hoặc link kênh (tuỳ chọn)"
-                className="apple-input w-full px-2.5 py-1.5 text-[11px]"
-              />
-            )}
           </div>
 
           <div className="apple-inset p-4 space-y-2.5">
@@ -497,23 +451,21 @@ export function PublishStep() {
                 <div className="min-w-0">
                   <p className="text-xs font-semibold truncate">
                     {settings?.tiktokConnected
-                      ? settings.tiktokAccount?.displayName || 'TikTok Đã Kết Nối'
+                      ? settings.tiktokAccount?.displayName || 'TikTok OAuth Đã Kết Nối'
                       : 'Tài khoản TikTok Creator'}
                   </p>
                   <p className="text-[11px] text-[var(--text-secondary)] truncate">
                     {settings?.tiktokConnected
-                      ? `${settings.tiktokAccount?.handle || 'Sẵn sàng'} • ${
-                          settings.tiktokAccount?.connectionMode === 'oauth'
-                            ? 'OAuth Tự Động'
-                            : 'Liên kết 1-Chạm'
-                        }`
-                      : 'Bấm Kết nối 1-Chạm để lấy kênh tự động'}
+                      ? 'Đã xác thực OAuth 2.0 riêng tư cho tài khoản của bạn'
+                      : settings?.tiktokConfigured
+                        ? 'Bấm để đăng nhập TikTok OAuth 2.0 thật'
+                        : 'Admin chưa cấu hình TikTok Developer Client Key/Secret'}
                   </p>
                 </div>
               </div>
               {settings?.tiktokConnected ? (
                 <a
-                  href="https://www.tiktok.com/creator-center/upload"
+                  href={settings.tiktokAccount?.profileUrl || 'https://www.tiktok.com/creator-center/upload'}
                   target="_blank"
                   rel="noreferrer"
                   onClick={() => {
@@ -530,27 +482,18 @@ export function PublishStep() {
                 <button
                   type="button"
                   disabled={connectingPlat === 'tiktok'}
-                  onClick={() => handleOneClickConnect('tiktok')}
+                  onClick={() => handleOAuthConnect('tiktok')}
                   className="apple-btn-primary px-3 py-1.5 text-xs flex items-center gap-1 shrink-0"
                 >
                   {connectingPlat === 'tiktok' ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
                   ) : (
-                    <Sparkles className="w-3 h-3" />
+                    <Share2 className="w-3 h-3" />
                   )}
-                  <span>Kết nối</span>
+                  <span>{settings?.tiktokConfigured ? 'Đăng nhập OAuth' : 'Cấu hình OAuth'}</span>
                 </button>
               )}
             </div>
-            {!settings?.tiktokConnected && (
-              <input
-                type="text"
-                value={ttHandleDraft}
-                onChange={(e) => setTtHandleDraft(e.target.value)}
-                placeholder="@id_tiktok hoặc link kênh (tuỳ chọn)"
-                className="apple-input w-full px-2.5 py-1.5 text-[11px]"
-              />
-            )}
           </div>
         </div>
 

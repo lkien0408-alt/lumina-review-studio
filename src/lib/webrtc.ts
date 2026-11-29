@@ -474,6 +474,179 @@ export function stopMediaStream(stream: MediaStream | null | undefined): void {
   }
 }
 
+export interface NoiseLockHandle {
+  stream: MediaStream;
+  rawStream: MediaStream;
+  setEnabled: (enabled: boolean) => void;
+  isEnabled: () => boolean;
+  cleanup: () => void;
+}
+
+/**
+ * Web Audio DSP Noise Lock Pipeline for WebRTC Mic Audio:
+ * - Highpass filter (95Hz) strips AC hum, fan rumble & desk thuds
+ * - Lowpass filter (7800Hz) softens mic hiss & harsh ambient treble
+ * - DynamicsCompressor evens out voice projection (-24dB threshold)
+ * - Real-time RMS Noise Gate mutes background room noise when silent (with 180ms hold)
+ * - Clean/Bypass crossfade gains allow toggling Noise Lock instantly without WebRTC renegotiation
+ */
+export function createNoiseLockedStream(
+  rawStream: MediaStream,
+  initialEnabled = true,
+): NoiseLockHandle {
+  let enabled = initialEnabled;
+  const audioTracks = rawStream.getAudioTracks();
+  const isSyntheticSilentTrack =
+    audioTracks.length === 0 ||
+    typeof AudioContext === 'undefined' ||
+    audioTracks.every((t) => /media stream audio destination/i.test(t.label || ''));
+
+  if (isSyntheticSilentTrack) {
+    return {
+      stream: rawStream,
+      rawStream,
+      setEnabled: (next: boolean) => {
+        enabled = next;
+      },
+      isEnabled: () => enabled,
+      cleanup: () => {},
+    };
+  }
+
+  let ctx: AudioContext | null = null;
+  let gateTimer: number | null = null;
+  try {
+    ctx = new AudioContext();
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const micOnlyStream = new MediaStream(audioTracks);
+    const source = ctx.createMediaStreamSource(micOnlyStream);
+
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 95;
+    highpass.Q.value = 0.85;
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 7800;
+    lowpass.Q.value = 0.7;
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -24;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.14;
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+
+    const gateGain = ctx.createGain();
+    gateGain.gain.value = 1;
+
+    const cleanMixGain = ctx.createGain();
+    cleanMixGain.gain.value = enabled ? 1 : 0;
+
+    const bypassMixGain = ctx.createGain();
+    bypassMixGain.gain.value = enabled ? 0 : 1;
+
+    const dest = ctx.createMediaStreamDestination();
+
+    source.connect(highpass);
+    highpass.connect(lowpass);
+    lowpass.connect(compressor);
+    compressor.connect(analyser);
+    analyser.connect(gateGain);
+    gateGain.connect(cleanMixGain);
+    cleanMixGain.connect(dest);
+
+    source.connect(bypassMixGain);
+    bypassMixGain.connect(dest);
+
+    const buf = new Uint8Array(analyser.fftSize);
+    let lastOpenAt = Date.now();
+    gateTimer = window.setInterval(() => {
+      if (!ctx || ctx.state === 'closed') return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      analyser.getByteTimeDomainData(buf);
+      let sumSq = 0;
+      for (let i = 0; i < buf.length; i += 1) {
+        const norm = (buf[i] - 128) / 128;
+        sumSq += norm * norm;
+      }
+      const rms = Math.sqrt(sumSq / buf.length);
+      const now = Date.now();
+      if (rms >= 0.014) {
+        lastOpenAt = now;
+        gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.015);
+      } else if (now - lastOpenAt > 180) {
+        gateGain.gain.setTargetAtTime(0.015, ctx.currentTime, 0.08);
+      }
+    }, 33);
+
+    const outStream = new MediaStream([
+      ...rawStream.getVideoTracks(),
+      ...dest.stream.getAudioTracks(),
+    ]);
+
+    return {
+      stream: outStream,
+      rawStream,
+      setEnabled: (next: boolean) => {
+        enabled = next;
+        if (!ctx || ctx.state === 'closed') return;
+        const t = ctx.currentTime;
+        cleanMixGain.gain.setTargetAtTime(next ? 1 : 0, t, 0.018);
+        bypassMixGain.gain.setTargetAtTime(next ? 0 : 1, t, 0.018);
+      },
+      isEnabled: () => enabled,
+      cleanup: () => {
+        if (gateTimer !== null) {
+          window.clearInterval(gateTimer);
+          gateTimer = null;
+        }
+        try {
+          source.disconnect();
+          highpass.disconnect();
+          lowpass.disconnect();
+          compressor.disconnect();
+          analyser.disconnect();
+          gateGain.disconnect();
+          cleanMixGain.disconnect();
+          bypassMixGain.disconnect();
+          dest.disconnect();
+        } catch {
+          // ignore
+        }
+        stopMediaStream(dest.stream);
+        if (ctx && ctx.state !== 'closed') {
+          ctx.close().catch(() => {});
+        }
+        ctx = null;
+      },
+    };
+  } catch {
+    if (gateTimer !== null) window.clearInterval(gateTimer);
+    if (ctx && ctx.state !== 'closed') {
+      ctx.close().catch(() => {});
+    }
+    return {
+      stream: rawStream,
+      rawStream,
+      setEnabled: (next: boolean) => {
+        enabled = next;
+      },
+      isEnabled: () => enabled,
+      cleanup: () => {},
+    };
+  }
+}
+
 export function createDemoLiveStream(
   title: string,
   hostName: string,

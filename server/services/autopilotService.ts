@@ -14,6 +14,8 @@ import {
   upsertAutoPilotLog,
   upsertProject,
 } from '../store.js';
+import { getUserSocialTokens, type TiktokOAuthTokens, type YoutubeOAuthTokens } from './socialAccountStore.js';
+import { dbQueryOne } from '../db/database.js';
 import type {
   AspectRatio,
   AutoPilotConfig,
@@ -67,6 +69,10 @@ export function listActiveServerJobs(): ServerAzJob[] {
   return Array.from(serverAzJobs.values())
     .filter((j) => !['done', 'error'].includes(j.stage))
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+
+export function listActiveServerJobsForUser(userId: string, isAdmin = false): ServerAzJob[] {
+  return listActiveServerJobs().filter((j) => isAdmin || (j.ownerUserId && j.ownerUserId === userId));
 }
 
 export function getExpressStatus(projectId: string): ExpressRunStatus {
@@ -457,17 +463,25 @@ export async function runAutoPilotCycle(manualTrigger = false): Promise<AutoPilo
 
         const comp = evaluateCompliance(finished);
         if (comp.score >= cfg.minComplianceScore) {
-          const settings = getSettings();
+          const adminRow = await dbQueryOne<{ user_id: string }>(
+            "SELECT user_id FROM users WHERE plan = 'admin' AND is_bot = 0 LIMIT 1",
+          );
+          const ownerId = adminRow?.user_id || '';
           for (const plat of cfg.targetPlatforms) {
-            const connected =
-              plat === 'youtube'
-                ? Boolean(settings.youtubeTokens?.access_token || settings.youtubeTokens?.refresh_token)
-                : Boolean(settings.tiktokTokens?.access_token);
+            const connected = ownerId
+              ? plat === 'youtube'
+                ? Boolean(
+                    (await getUserSocialTokens<YoutubeOAuthTokens>(ownerId, 'youtube'))?.refresh_token ||
+                      (await getUserSocialTokens<YoutubeOAuthTokens>(ownerId, 'youtube'))?.access_token,
+                  )
+                : Boolean((await getUserSocialTokens<TiktokOAuthTokens>(ownerId, 'tiktok'))?.access_token)
+              : false;
             if (!connected) {
-              details.push(`Bỏ qua đăng ${plat.toUpperCase()} cho "${finished.title}" vì chưa kết nối OAuth.`);
+              details.push(`Bỏ qua đăng ${plat.toUpperCase()} cho "${finished.title}" vì Admin chưa kết nối OAuth.`);
               continue;
             }
             const job = await createAndMaybeRunPublishJob({
+              ownerUserId: ownerId,
               projectId: finished.id,
               platform: plat,
               mode: 'now',
@@ -525,6 +539,7 @@ export function startAutoPilotScheduler(): void {
 }
 
 export interface StartServerAzOptions {
+  ownerUserId?: string;
   projectId?: string;
   url?: string;
   outputLanguage?: OutputLanguage;
@@ -551,6 +566,7 @@ export function startServerAzJob(options: StartServerAzOptions): ServerAzJob {
 
   let job: ServerAzJob = saveServerAzJob({
     jobId,
+    ownerUserId: options.ownerUserId,
     projectId: options.projectId,
     stage: 'queued',
     stepIndex: 0,
@@ -607,6 +623,7 @@ export function startServerAzJob(options: StartServerAzOptions): ServerAzJob {
             voiceEngine: options.voiceEngine,
             voiceId: options.voiceId,
           }),
+          options.ownerUserId,
         );
         targetProjectId = pid;
         patchJob({
@@ -647,6 +664,7 @@ export function startServerAzJob(options: StartServerAzOptions): ServerAzJob {
             voiceEngine: options.voiceEngine,
             voiceId: options.voiceId,
           }),
+          options.ownerUserId,
         );
         targetProjectId = pid;
         patchJob({

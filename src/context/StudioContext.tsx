@@ -229,7 +229,6 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [activeView, setActiveViewState] = useState<ActiveView>(initialView);
   const [viewDirection, setViewDirection] = useState<1 | -1>(1);
   const activeViewRef = useRef<ActiveView>(initialView);
-  const prevAuthUserIdRef = useRef<string | null>(null);
 
   const setActiveView = useCallback((next: ActiveView) => {
     const prev = activeViewRef.current;
@@ -237,10 +236,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setViewDirection(VIEW_ORDER[next] >= VIEW_ORDER[prev] ? 1 : -1);
       activeViewRef.current = next;
       setActiveViewState(next);
-      if (typeof window !== 'undefined' && window.history?.replaceState) {
-        const targetPath = next === 'community' ? '/community' : '/';
-        if (window.location.pathname !== targetPath) {
-          window.history.replaceState(null, '', targetPath);
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        if (window.history?.replaceState) {
+          const targetPath = next === 'community' ? '/community' : '/';
+          if (window.location.pathname !== targetPath) {
+            window.history.replaceState(null, '', targetPath);
+          }
         }
       }
     }
@@ -482,13 +484,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
       const [pRes, apRes, jobsRes] = await Promise.all([
         api.listProjects(),
-        api.getAutoPilotConfig(),
+        api.getAutoPilotConfig().catch(() => null),
         api.listActiveServerJobs().catch(() => ({ ok: true, jobs: [] as ServerAzJob[] })),
       ]);
       setProjects(pRes.projects);
-      setAutoPilotConfig(apRes.config);
-      setAutoPilotLogs(apRes.logs);
-      setAutoPilotRunning(apRes.logs.some((l) => l.status === 'running'));
+      if (apRes) {
+        setAutoPilotConfig(apRes.config);
+        setAutoPilotLogs(apRes.logs);
+        setAutoPilotRunning(apRes.logs.some((l) => l.status === 'running'));
+      }
       if (jobsRes.jobs && jobsRes.jobs.length > 0) {
         setActiveAzJob(jobsRes.jobs[0]);
       }
@@ -512,12 +516,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (loadingAuth) return;
     refreshAll();
-    const curUid = authUser?.userId || null;
-    if (!prevAuthUserIdRef.current && curUid && activeViewRef.current === 'intro') {
-      setActiveView('express');
-    }
-    prevAuthUserIdRef.current = curUid;
-  }, [loadingAuth, authUser?.userId, refreshAll, setActiveView]);
+  }, [loadingAuth, authUser?.userId, refreshAll]);
 
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {

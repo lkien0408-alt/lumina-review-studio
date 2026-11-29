@@ -155,14 +155,91 @@ async function bootstrap() {
   await seedInitialCommunityIfEmpty();
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(cors());
   app.use(createGzipMiddleware());
   app.use(express.json({ limit: '10mb' }));
+
+  // Block sensitive dotfiles & internal DB/secret filenames globally (never serve SPA 200 on probes)
+  app.use((req, res, next) => {
+    const p = (req.path || '').toLowerCase();
+    if (
+      p === '/.env' ||
+      p.startsWith('/.env.') ||
+      p.startsWith('/.git') ||
+      p.startsWith('/data/') ||
+      p.startsWith('/server/') ||
+      /\.(sqlite|sqlite-wal|sqlite-shm|db|pem|key|env|log)$/.test(p)
+    ) {
+      res.status(403).json({ ok: false, message: 'Truy cập tệp nội bộ bị từ chối.' });
+      return;
+    }
+    next();
+  });
+
+  // Strictly scoped static media endpoint: ONLY allow media subdirectories & safe media extensions.
+  // Never serve SQLite databases, cookies, settings JSON, dotfiles, or hidden files from DATA_DIR!
+  const ALLOWED_MEDIA_ROOTS = new Set([
+    'projects',
+    'uploads',
+    'bgm',
+    'memes',
+    'sfx',
+    'voice_previews',
+    'community',
+    'avatars',
+  ]);
+  const ALLOWED_MEDIA_EXTS = new Set([
+    '.mp4',
+    '.mov',
+    '.webm',
+    '.mkv',
+    '.m4v',
+    '.mp3',
+    '.wav',
+    '.m4a',
+    '.ogg',
+    '.aac',
+    '.flac',
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.gif',
+    '.srt',
+  ]);
+  app.use('/media', (req, res, next) => {
+    let decodedPath = '';
+    try {
+      decodedPath = decodeURIComponent(req.path || '/');
+    } catch {
+      res.status(400).end();
+      return;
+    }
+    const cleanRel = decodedPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const segments = cleanRel.split('/').filter(Boolean);
+    const rootFolder = segments[0] || '';
+    const hasDotSegment = segments.some((s) => s === '.' || s === '..' || s.startsWith('.'));
+    const ext = path.extname(cleanRel).toLowerCase();
+    const isSrtOutsideProjects = ext === '.srt' && rootFolder !== 'projects';
+    if (
+      !rootFolder ||
+      !ALLOWED_MEDIA_ROOTS.has(rootFolder) ||
+      hasDotSegment ||
+      isSrtOutsideProjects ||
+      !ALLOWED_MEDIA_EXTS.has(ext)
+    ) {
+      res.status(403).json({ ok: false, message: 'Truy cập tệp hệ thống bị từ chối.' });
+      return;
+    }
+    next();
+  });
 
   // Stream local project media (MP4/WAV/SRT/Avatars) with HTTP Range support
   app.use(
     '/media',
     express.static(DATA_DIR, {
+      dotfiles: 'deny',
       acceptRanges: true,
       setHeaders(res, filePath) {
         if (filePath.endsWith('.srt')) {
@@ -188,11 +265,10 @@ async function bootstrap() {
         setHeaders(res, filePath) {
           if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-cache');
-          } else if (
-            filePath.includes(`${path.sep}assets${path.sep}`) ||
-            filePath.includes(`${path.sep}showcase${path.sep}`)
-          ) {
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.includes(`${path.sep}showcase${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
           }
         },
       }),

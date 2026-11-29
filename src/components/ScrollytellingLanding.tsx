@@ -52,7 +52,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Radar,
     hudTitle: 'Quét Trend Toàn Cầu',
     hudMetric: 'CN • US • JP • KR • VN',
-    previewImage: '/showcase/step-global-radar.jpg',
+    previewImage: '/showcase/step-global-radar.jpg?v=20261130',
   },
   {
     num: '02',
@@ -65,7 +65,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Sparkles,
     hudTitle: 'Kịch Bản AI Tự Nhiên',
     hudMetric: 'AI Lumina • Sáng tạo tức thì',
-    previewImage: '/showcase/hero-studio-cinema.jpg',
+    previewImage: '/showcase/hero-studio-cinema.jpg?v=20261130',
   },
   {
     num: '03',
@@ -78,7 +78,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Mic2,
     hudTitle: 'Giọng Đọc 11 Ngôn Ngữ',
     hudMetric: 'Nghe thử tức thì • -14 LUFS',
-    previewImage: '/showcase/step-voice-studio.jpg',
+    previewImage: '/showcase/step-voice-studio.jpg?v=20261130',
   },
   {
     num: '04',
@@ -91,7 +91,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Clapperboard,
     hudTitle: 'Xuất Video Sắc Nét',
     hudMetric: 'Mượt mà HD • Chuẩn YPP 95+',
-    previewImage: '/showcase/hero-studio-cinema.jpg',
+    previewImage: '/showcase/hero-studio-cinema.jpg?v=20261130',
   },
   {
     num: '05',
@@ -104,7 +104,7 @@ const STORY_STEPS: StoryStep[] = [
     icon: Radio,
     hudTitle: 'Phát Sóng & Gọi Video HD',
     hudMetric: 'Trực tiếp HD • Cộng đồng 24/7',
-    previewImage: '/showcase/step-live-connect.jpg',
+    previewImage: '/showcase/step-live-connect.jpg?v=20261130',
   },
 ];
 
@@ -375,8 +375,8 @@ export function ScrollytellingLanding() {
               {/* Widescreen 16:9 Cinema Loop */}
               <div className="lumina-float-slow rounded-2xl overflow-hidden border border-white/20 bg-slate-900 shadow-2xl aspect-video relative">
                 <AutoPauseVideo
-                  src="/showcase/studio-cinema.mp4"
-                  poster="/showcase/hero-studio-cinema.jpg"
+                  src="/showcase/studio-cinema.mp4?v=20261130"
+                  poster="/showcase/hero-studio-cinema.jpg?v=20261130"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-bold text-sky-300 flex items-center gap-1.5">
@@ -391,8 +391,8 @@ export function ScrollytellingLanding() {
                 className="lumina-float-delayed hidden sm:block absolute -bottom-7 -left-6 w-[112px] aspect-[9/16] rounded-2xl overflow-hidden border-2 border-white/30 bg-slate-950 shadow-[0_18px_40px_rgba(0,0,0,0.65)]"
               >
                 <AutoPauseVideo
-                  src="/showcase/reel-vertical.mp4"
-                  poster="/showcase/step-live-connect.jpg"
+                  src="/showcase/reel-vertical.mp4?v=20261130"
+                  poster="/showcase/step-live-connect.jpg?v=20261130"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-x-1.5 bottom-1.5 px-1.5 py-0.5 rounded-full bg-black/70 text-[9px] font-bold text-center text-white">
@@ -624,8 +624,8 @@ export function ScrollytellingLanding() {
           <SpotlightCard className="lg:col-span-8 p-3 sm:p-4 bg-slate-950 text-white border border-white/10">
             <div className="relative aspect-video rounded-2xl overflow-hidden bg-slate-900">
               <AutoPauseVideo
-                src="/showcase/studio-cinema.mp4"
-                poster="/showcase/hero-studio-cinema.jpg"
+                src="/showcase/studio-cinema.mp4?v=20261130"
+                poster="/showcase/hero-studio-cinema.jpg?v=20261130"
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-black/55 backdrop-blur-md border border-white/15">
@@ -644,8 +644,8 @@ export function ScrollytellingLanding() {
           <SpotlightCard className="lg:col-span-4 p-3 sm:p-4 bg-slate-950 text-white border border-white/10 flex flex-col justify-between">
             <div className="relative flex-1 min-h-[240px] max-h-[340px] rounded-2xl overflow-hidden bg-slate-900 mx-auto w-full max-w-[210px] border border-white/15">
               <AutoPauseVideo
-                src="/showcase/reel-vertical.mp4"
-                poster="/showcase/step-live-connect.jpg"
+                src="/showcase/reel-vertical.mp4?v=20261130"
+                poster="/showcase/step-live-connect.jpg?v=20261130"
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-x-2 bottom-2 px-2.5 py-1.5 rounded-xl bg-black/65 backdrop-blur-md text-center">
@@ -659,19 +659,19 @@ export function ScrollytellingLanding() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {[
             {
-              img: '/showcase/step-global-radar.jpg',
+              img: '/showcase/step-global-radar.jpg?v=20261130',
               tag: 'Săn Trend Đa Quốc Gia',
               title: 'Quét Video Hot Khắp 5 Thị Trường',
               desc: 'Tổng hợp nhanh nguồn review nổi bật từ Trung Quốc, Mỹ, Nhật, Hàn & Việt Nam.',
             },
             {
-              img: '/showcase/step-voice-studio.jpg',
+              img: '/showcase/step-voice-studio.jpg?v=20261130',
               tag: 'AI Lumina Voice 11 Ngôn Ngữ',
               title: 'Nghe Thử Tức Thì • Ấm Áp Tự Nhiên',
               desc: 'Kiểm tra ngay sắc thái từng giọng đọc trước khi kết xuất cả bộ video dài.',
             },
             {
-              img: '/showcase/step-live-connect.jpg',
+              img: '/showcase/step-live-connect.jpg?v=20261130',
               tag: 'Lumina Connect Cộng Đồng',
               title: 'Gọi Video 1-1 & Livestream Chia Sẻ Màn Hình',
               desc: 'Giao lưu thảo luận cùng Creator 24/7 với chia sẻ màn hình & phòng họp nhóm.',

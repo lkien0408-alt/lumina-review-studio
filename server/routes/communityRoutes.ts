@@ -291,6 +291,29 @@ export function createCommunityRouter(): express.Router {
 
   router.get('/messages/:channelId', async (req, res) => {
     const channelId = decodeURIComponent(req.params.channelId);
+    if (channelId.startsWith('dm:') || channelId.startsWith('group:')) {
+      const user = await getRequestAuthUser(req);
+      if (!user) {
+        res.status(401).json({
+          ok: false,
+          code: 'AUTH_REQUIRED',
+          message: 'Vui lòng đăng nhập để xem tin nhắn riêng tư.',
+        });
+        return;
+      }
+      if (channelId.startsWith('dm:')) {
+        const parts = channelId.slice(3).split('__');
+        const allowed = user.plan === 'admin' || parts.includes(user.userId);
+        if (!allowed) {
+          res.status(403).json({
+            ok: false,
+            code: 'FORBIDDEN_DM',
+            message: 'Bạn không có quyền đọc hội thoại riêng của người dùng khác.',
+          });
+          return;
+        }
+      }
+    }
     res.json({ ok: true, messages: await listChannelMessages(channelId) });
   });
 
@@ -298,15 +321,20 @@ export function createCommunityRouter(): express.Router {
   router.post(
     '/realtime/beacon-leave',
     express.text({ type: 'text/plain', limit: '4kb' }),
-    (req, res) => {
+    async (req, res) => {
       try {
+        const user = await getRequestAuthUser(req);
+        if (!user) {
+          res.status(401).json({ ok: false, cleaned: false });
+          return;
+        }
         const rawBody =
           typeof req.body === 'string' && req.body.trim()
             ? (JSON.parse(req.body) as Record<string, unknown>)
             : ((req.body || {}) as Record<string, unknown>);
         const result = handleBeaconDisconnect({
           socketId: typeof rawBody.socketId === 'string' ? rawBody.socketId : undefined,
-          userId: typeof rawBody.userId === 'string' ? rawBody.userId : undefined,
+          userId: user.userId,
           streamId: typeof rawBody.streamId === 'string' ? rawBody.streamId : undefined,
           callId: typeof rawBody.callId === 'string' ? rawBody.callId : undefined,
           roomId: typeof rawBody.roomId === 'string' ? rawBody.roomId : undefined,

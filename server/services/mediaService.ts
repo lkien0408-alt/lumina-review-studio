@@ -28,7 +28,7 @@ export function getFfprobePath(): string {
 export function execProcess(
   command: string,
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; onStderr?: (chunk: string) => void } = {},
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; onStderr?: (chunk: string) => void; timeoutMs?: number } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const proc = spawn(command, args, {
@@ -38,6 +38,20 @@ export function execProcess(
     });
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    const timer = options.timeoutMs
+      ? setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          reject(new Error(`Tiến trình xử lý quá thời gian (${Math.round((options.timeoutMs || 0) / 1000)}s).`));
+        }, options.timeoutMs)
+      : null;
+
     proc.stdout.on('data', (d) => {
       stdout += d.toString('utf8');
     });
@@ -46,8 +60,16 @@ export function execProcess(
       stderr += txt;
       options.onStderr?.(txt);
     });
-    proc.on('error', (err) => reject(err));
+    proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      reject(err);
+    });
     proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
       resolve({ code: code ?? 0, stdout, stderr });
     });
   });
@@ -195,19 +217,21 @@ export async function fetchChineseVideo(
     args.push('--cookies', effectiveCookies);
   }
 
-  const res = await execProcess('python', args, {
+  const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+  const res = await execProcess(pythonBin, args, {
     env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+    timeoutMs: 95_000,
   });
 
   const lines = res.stdout
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  const lastLine = lines[lines.length - 1];
-  if (!lastLine) {
-    throw new Error(`Không nhận được phản hồi từ trình tải video. ${res.stderr}`);
+  const jsonLine = [...lines].reverse().find((l) => l.startsWith('{') && l.includes('"ok"'));
+  if (!jsonLine) {
+    throw new Error(`Không nhận được phản hồi hợp lệ từ trình tải video. ${res.stderr.slice(0, 260)}`);
   }
-  const payload = JSON.parse(lastLine) as {
+  const payload = JSON.parse(jsonLine) as {
     ok: boolean;
     message?: string;
     code?: string;

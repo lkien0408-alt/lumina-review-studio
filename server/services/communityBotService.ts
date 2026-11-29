@@ -222,6 +222,11 @@ export async function ensureBotUsersInDb(): Promise<void> {
 }
 
 async function callGeminiSafe(prompt: string): Promise<string | null> {
+  // Prevent background social bots from silently draining the shared Gemini API quota.
+  // Enable explicitly via BOTS_USE_GEMINI=true only if dedicated multi-key quota is configured.
+  if (process.env.BOTS_USE_GEMINI !== 'true') {
+    return null;
+  }
   const apiKey = getSettings().geminiApiKey?.trim();
   if (!apiKey) return null;
 

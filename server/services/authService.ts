@@ -9,6 +9,21 @@ import { upsertCommunityProfile } from './communityStore.js';
 import { consumeUserQuota, type QuotaBucket, type UserPlan } from './quotaService.js';
 
 export const AVATARS_DIR = path.join(DATA_DIR, 'avatars');
+export const PERMANENT_ADMIN_EMAIL = 'lkien0408@gmail.com';
+
+export function isAdminIdentity(username?: string | null, email?: string | null): boolean {
+  const e = (email || '').trim().toLowerCase();
+  const u = (username || '').trim().toLowerCase();
+  const envEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminUsername = (process.env.ADMIN_USERNAME || 'kienlt').trim().toLowerCase();
+  if (e && (e === PERMANENT_ADMIN_EMAIL || (envEmail && e === envEmail))) {
+    return true;
+  }
+  if (u && adminUsername && u === adminUsername) {
+    return true;
+  }
+  return false;
+}
 
 const COVER_GRADIENTS = [
   'linear-gradient(135deg, #0071E3 0%, #4F46E5 100%)',
@@ -66,9 +81,11 @@ export function ensureAuthDirectories(): void {
 }
 
 function rowToAuthUser(row: UserRow): AuthUser {
-  const isGuest = Boolean(Number(row.is_guest));
-  const plan: UserPlan =
-    row.plan === 'admin' || row.plan === 'pro' || row.plan === 'free' || row.plan === 'guest'
+  const forceAdmin = !Number(row.is_bot) && isAdminIdentity(row.username, row.email);
+  const isGuest = forceAdmin ? false : Boolean(Number(row.is_guest));
+  const plan: UserPlan = forceAdmin
+    ? 'admin'
+    : row.plan === 'admin' || row.plan === 'pro' || row.plan === 'free' || row.plan === 'guest'
       ? row.plan
       : isGuest
         ? 'guest'
@@ -196,8 +213,7 @@ export async function registerUser(input: {
   const now = new Date().toISOString();
   const salt = crypto.randomBytes(16).toString('hex');
   const passwordHash = hashPassword(password, salt);
-  const adminUsername = (process.env.ADMIN_USERNAME || 'kienlt').trim().toLowerCase();
-  const plan: UserPlan = username === adminUsername ? 'admin' : 'free';
+  const plan: UserPlan = isAdminIdentity(username, email) ? 'admin' : 'free';
 
   const user: AuthUser = {
     userId: uuid(),
@@ -263,8 +279,16 @@ export async function loginUser(
   }
 
   const now = new Date().toISOString();
-  await dbExecute('UPDATE users SET last_seen_at = ? WHERE user_id = ?', [now, row.user_id]);
-  const user = rowToAuthUser({ ...row, last_seen_at: now });
+  const forceAdmin = isAdminIdentity(row.username, row.email);
+  if (forceAdmin && row.plan !== 'admin') {
+    await dbExecute(
+      "UPDATE users SET plan = 'admin', is_guest = 0, last_seen_at = ? WHERE user_id = ?",
+      [now, row.user_id],
+    );
+  } else {
+    await dbExecute('UPDATE users SET last_seen_at = ? WHERE user_id = ?', [now, row.user_id]);
+  }
+  const user = rowToAuthUser({ ...row, ...(forceAdmin ? { plan: 'admin', is_guest: 0 } : {}), last_seen_at: now });
   const token = await issueSession(user.userId);
   await syncUserCommunityProfile(user);
   return { user, token };
@@ -433,6 +457,35 @@ export function requireAuth(
         return;
       }
       (req as AuthedRequest).authUser = user;
+      next();
+    })
+    .catch((err) => next(err));
+}
+
+export function requireAdmin(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+): void {
+  getRequestAuthUser(req)
+    .then((user) => {
+      if (!user) {
+        res.status(401).json({
+          ok: false,
+          code: 'AUTH_REQUIRED',
+          message: 'Vui lòng đăng nhập tài khoản quản trị viên.',
+        });
+        return;
+      }
+      if (user.plan !== 'admin' && !isAdminIdentity(user.username, user.email)) {
+        res.status(403).json({
+          ok: false,
+          code: 'ADMIN_REQUIRED',
+          message: 'Chỉ tài khoản quản trị viên (Admin) mới có quyền truy cập và thay đổi mục này.',
+        });
+        return;
+      }
+      (req as AuthedRequest).authUser = { ...user, plan: 'admin', isGuest: false };
       next();
     })
     .catch((err) => next(err));

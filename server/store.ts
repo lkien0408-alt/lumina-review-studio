@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dbExecuteSync, dbQuery, dbQueryOne } from './db/database.js';
+import { getUserSocialSummary } from './services/socialAccountStore.js';
 import type {
   AutoPilotConfig,
   AutoPilotRunLog,
@@ -225,8 +226,21 @@ export function listProjectsForUser(userId: string, isAdmin = false): Project[] 
   return listProjects().filter((p) => {
     if (isAdmin) return true;
     const owner = cacheProjectOwners.get(p.id);
-    return !owner || owner === userId;
+    return Boolean(owner) && owner === userId;
   });
+}
+
+export function getProjectOwnerId(projectId: string): string | null {
+  return cacheProjectOwners.get(projectId) || null;
+}
+
+export function canAccessProject(
+  projectId: string,
+  user: { userId: string; plan: string },
+): boolean {
+  if (user.plan === 'admin') return true;
+  const owner = cacheProjectOwners.get(projectId);
+  return Boolean(owner) && owner === user.userId;
 }
 
 export function getProject(id: string): Project | undefined {
@@ -279,6 +293,15 @@ export function listPublishJobs(): PublishJob[] {
   return [...cachePublishJobs].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
+}
+
+export function listPublishJobsForUser(userId: string, isAdmin = false): PublishJob[] {
+  return listPublishJobs().filter((j) => {
+    if (isAdmin) return true;
+    if (j.ownerUserId) return j.ownerUserId === userId;
+    const projOwner = cacheProjectOwners.get(j.projectId);
+    return Boolean(projOwner) && projOwner === userId;
+  });
 }
 
 export function upsertPublishJob(job: PublishJob): PublishJob {
@@ -409,47 +432,64 @@ export function getPublicSettings(): PublicSettings {
   return {
     hasGeminiKey: hasGemini,
     aiBuiltInReady: hasGemini,
-    aiModelLabel: 'AI Lumina Pro • 11 Ngôn Ngữ',
-    geminiKeyPreview: hasGemini ? maskSecret(s.geminiApiKey) : '',
+    aiModelLabel: 'AI Lumina • 11 Ngôn Ngữ',
+    geminiKeyPreview: '',
     hasElevenLabsKey: Boolean(s.elevenLabsApiKey?.trim()),
-    elevenLabsKeyPreview: maskSecret(s.elevenLabsApiKey),
-    hasServerCookies: hasServerCookies(),
+    elevenLabsKeyPreview: '',
+    hasServerCookies: false,
     isCloudServer: IS_CONSTRAINED_CLOUD,
+    isAdminView: false,
     youtubeConfigured: Boolean(s.youtubeClientId?.trim() && s.youtubeClientSecret?.trim()),
-    youtubeConnected: Boolean(
-      s.youtubeTokens?.access_token ||
-        s.youtubeTokens?.refresh_token ||
-        s.youtubeTokens?.channelTitle,
-    ),
-    youtubeClientIdPreview: maskSecret(s.youtubeClientId),
-    youtubeRedirectUri: s.youtubeRedirectUri,
-    youtubeChannel: s.youtubeTokens
-      ? {
-          channelTitle: s.youtubeTokens.channelTitle,
-          channelId: s.youtubeTokens.channelId,
-          channelAvatar: s.youtubeTokens.channelAvatar,
-          channelHandle: s.youtubeTokens.channelHandle,
-          channelUrl: s.youtubeTokens.channelUrl,
-          connectionMode:
-            s.youtubeTokens.connectionMode ||
-            (s.youtubeTokens.access_token || s.youtubeTokens.refresh_token ? 'oauth' : 'channel_link'),
-        }
-      : undefined,
+    youtubeConnected: false,
+    youtubeClientIdPreview: '',
+    youtubeRedirectUri: '',
     tiktokConfigured: Boolean(s.tiktokClientKey?.trim() && s.tiktokClientSecret?.trim()),
-    tiktokConnected: Boolean(s.tiktokTokens?.access_token || s.tiktokTokens?.display_name),
-    tiktokClientKeyPreview: maskSecret(s.tiktokClientKey),
-    tiktokRedirectUri: s.tiktokRedirectUri,
-    tiktokAccount: s.tiktokTokens
-      ? {
-          displayName: s.tiktokTokens.display_name,
-          openId: s.tiktokTokens.open_id,
-          avatarUrl: s.tiktokTokens.avatar_url,
-          handle: s.tiktokTokens.handle,
-          profileUrl: s.tiktokTokens.profileUrl,
-          connectionMode:
-            s.tiktokTokens.connectionMode || (s.tiktokTokens.access_token ? 'oauth' : 'channel_link'),
-        }
-      : undefined,
+    tiktokConnected: false,
+    tiktokClientKeyPreview: '',
+    tiktokRedirectUri: '',
+  };
+}
+
+export async function getPublicSettingsForUser(
+  user: { userId: string; plan: string } | null,
+): Promise<PublicSettings> {
+  const s = getSettings();
+  const hasGemini = Boolean(s.geminiApiKey?.trim());
+  const isAdmin = Boolean(user && user.plan === 'admin');
+  const social = user
+    ? await getUserSocialSummary(user.userId).catch(() => ({
+        youtubeConnected: false,
+        youtubeChannel: undefined,
+        tiktokConnected: false,
+        tiktokAccount: undefined,
+      }))
+    : {
+        youtubeConnected: false,
+        youtubeChannel: undefined,
+        tiktokConnected: false,
+        tiktokAccount: undefined,
+      };
+
+  return {
+    hasGeminiKey: hasGemini,
+    aiBuiltInReady: hasGemini,
+    aiModelLabel: 'AI Lumina • 11 Ngôn Ngữ',
+    geminiKeyPreview: isAdmin && hasGemini ? maskSecret(s.geminiApiKey) : '',
+    hasElevenLabsKey: Boolean(s.elevenLabsApiKey?.trim()),
+    elevenLabsKeyPreview: isAdmin ? maskSecret(s.elevenLabsApiKey) : '',
+    hasServerCookies: isAdmin ? hasServerCookies() : false,
+    isCloudServer: IS_CONSTRAINED_CLOUD,
+    isAdminView: isAdmin,
+    youtubeConfigured: Boolean(s.youtubeClientId?.trim() && s.youtubeClientSecret?.trim()),
+    youtubeConnected: social.youtubeConnected,
+    youtubeClientIdPreview: isAdmin ? maskSecret(s.youtubeClientId) : '',
+    youtubeRedirectUri: isAdmin ? s.youtubeRedirectUri : '',
+    youtubeChannel: social.youtubeChannel,
+    tiktokConfigured: Boolean(s.tiktokClientKey?.trim() && s.tiktokClientSecret?.trim()),
+    tiktokConnected: social.tiktokConnected,
+    tiktokClientKeyPreview: isAdmin ? maskSecret(s.tiktokClientKey) : '',
+    tiktokRedirectUri: isAdmin ? s.tiktokRedirectUri : '',
+    tiktokAccount: social.tiktokAccount,
   };
 }
 

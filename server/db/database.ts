@@ -103,6 +103,17 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, day_key)
   )`,
+  `CREATE TABLE IF NOT EXISTS user_social_accounts (
+    user_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    tokens_json TEXT NOT NULL,
+    account_title TEXT NOT NULL DEFAULT '',
+    account_id TEXT NOT NULL DEFAULT '',
+    account_url TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, platform)
+  )`,
   `CREATE TABLE IF NOT EXISTS community_profiles (
     user_id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
@@ -474,6 +485,15 @@ export async function initDatabase(): Promise<void> {
     }
 
     await migrateLegacyJsonIntoSqlIfEmpty();
+
+    // Ensure permanent admin privilege for lkien0408@gmail.com & configured ADMIN_USERNAME
+    const envAdminEmail = (process.env.ADMIN_EMAIL || 'lkien0408@gmail.com').trim().toLowerCase();
+    const envAdminUser = (process.env.ADMIN_USERNAME || 'kienlt').trim().toLowerCase();
+    await dbExecute(
+      `UPDATE users SET plan = 'admin', is_guest = 0
+       WHERE is_bot = 0 AND (LOWER(email) = 'lkien0408@gmail.com' OR LOWER(email) = ? OR LOWER(username) = ?)`,
+      [envAdminEmail, envAdminUser],
+    ).catch(() => {});
 
     // Periodic cleanup of expired sessions (never blocks shutdown)
     dbExecute('DELETE FROM sessions WHERE expires_at < ?', [new Date().toISOString()]).catch(() => {});

@@ -10,9 +10,9 @@ import {
   ExternalLink,
   Unlink,
   Radar,
-  Sparkles,
   Loader2,
   ChevronDown,
+  ShieldCheck,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -74,11 +74,11 @@ export function SettingsModal() {
 
   const [saving, setSaving] = useState(false);
   const [testingGemini, setTestingGemini] = useState(false);
-  const [youtubeQuickInput, setYoutubeQuickInput] = useState('');
-  const [tiktokQuickInput, setTiktokQuickInput] = useState('');
   const [connectingPlatform, setConnectingPlatform] = useState<'youtube' | 'tiktok' | null>(null);
+  const isAdmin = authUser?.plan === 'admin';
 
   async function handleSave() {
+    if (!isAdmin) return;
     setSaving(true);
     try {
       const payload: Record<string, string> = {};
@@ -99,7 +99,7 @@ export function SettingsModal() {
       setYoutubeClientSecret('');
       setTiktokClientKey('');
       setTiktokClientSecret('');
-      notify('Đã lưu cấu hình API & kết nối thành công!', 'success');
+      notify('Đã lưu cấu hình Admin thành công!', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi lưu cài đặt', 'error');
     } finally {
@@ -110,7 +110,7 @@ export function SettingsModal() {
   async function handleTestGemini() {
     setTestingGemini(true);
     try {
-      const res = await api.testGemini(geminiApiKey.trim() || undefined);
+      const res = await api.testGemini(isAdmin ? geminiApiKey.trim() || undefined : undefined);
       notify(res.message, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Test AI Lumina thất bại', 'error');
@@ -120,52 +120,24 @@ export function SettingsModal() {
   }
 
   async function handleConnectYoutube() {
-    if (settings?.youtubeConfigured) {
-      try {
-        const res = await api.getYoutubeAuthUrl();
-        window.open(res.url, 'youtube-oauth', 'width=560,height=700');
-        return;
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Lỗi mở đăng nhập OAuth YouTube', 'error');
-      }
-    }
     setConnectingPlatform('youtube');
     try {
-      const res = await api.quickConnectYoutube(youtubeQuickInput);
-      setSettings(res.settings);
-      setYoutubeQuickInput('');
-      notify(
-        `Đã liên kết tự động kênh YouTube: ${res.settings.youtubeChannel?.channelTitle || 'YouTube Creator'}!`,
-        'success',
-      );
+      const res = await api.getYoutubeAuthUrl();
+      window.open(res.url, 'youtube-oauth', 'width=560,height=700');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không thể liên kết kênh YouTube', 'error');
+      notify(err instanceof Error ? err.message : 'Lỗi mở đăng nhập OAuth YouTube', 'error');
     } finally {
       setConnectingPlatform(null);
     }
   }
 
   async function handleConnectTiktok() {
-    if (settings?.tiktokConfigured) {
-      try {
-        const res = await api.getTiktokAuthUrl();
-        window.open(res.url, 'tiktok-oauth', 'width=560,height=700');
-        return;
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Lỗi mở đăng nhập OAuth TikTok', 'error');
-      }
-    }
     setConnectingPlatform('tiktok');
     try {
-      const res = await api.quickConnectTiktok(tiktokQuickInput);
-      setSettings(res.settings);
-      setTiktokQuickInput('');
-      notify(
-        `Đã liên kết tự động tài khoản TikTok: ${res.settings.tiktokAccount?.displayName || 'TikTok Creator'}!`,
-        'success',
-      );
+      const res = await api.getTiktokAuthUrl();
+      window.open(res.url, 'tiktok-oauth', 'width=560,height=700');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không thể liên kết tài khoản TikTok', 'error');
+      notify(err instanceof Error ? err.message : 'Lỗi mở đăng nhập OAuth TikTok', 'error');
     } finally {
       setConnectingPlatform(null);
     }
@@ -304,40 +276,44 @@ export function SettingsModal() {
               )}
             </div>
 
-            <div className="apple-inset p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold">ElevenLabs API Key (Tùy chọn)</h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Bổ sung giọng ElevenLabs Multilingual v2 bên cạnh AI Lumina Voice và giọng Neural miễn phí.
-                  </p>
-                </div>
+            {isAdmin && (
+              <div className="apple-inset p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">ElevenLabs API Key (Admin)</h3>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Bổ sung giọng ElevenLabs Multilingual v2 bên cạnh AI Lumina Voice và giọng Neural miễn phí.
+                    </p>
+                  </div>
                   <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-surface)] text-[var(--text-secondary)]">
                     {settings?.hasElevenLabsKey
-                      ? `Đã lưu (${settings.elevenLabsKeyPreview})`
-                      : 'Không bắt buộc'}
+                      ? `Đã lưu (${settings.elevenLabsKeyPreview || 'Bảo mật'})`
+                      : 'Chưa thiết lập'}
                   </span>
                 </div>
                 <input
                   type="password"
                   value={elevenLabsApiKey}
                   onChange={(e) => setElevenLabsApiKey(e.target.value)}
-                  placeholder="Dán sk_... nếu muốn dùng ElevenLabs"
+                  placeholder="Dán sk_... nếu Admin muốn dùng ElevenLabs"
                   className="apple-input w-full px-3.5 py-2.5 text-sm"
                 />
               </div>
-            </>
+            )}
+          </>
           )}
 
           {tab === 'youtube' && (
             <div className="space-y-4">
               <div className="apple-inset p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <h3 className="text-sm font-semibold">Trạng thái kênh YouTube</h3>
+                  <h3 className="text-sm font-semibold">Kết nối YouTube OAuth 2.0</h3>
                   <p className="text-xs text-[var(--text-secondary)]">
                     {settings?.youtubeConnected
-                      ? `Đã liên kết: ${settings.youtubeChannel?.channelTitle || 'Kênh YouTube'}${settings.youtubeChannel?.channelHandle ? ` (${settings.youtubeChannel.channelHandle})` : ''}`
-                      : 'Sẵn sàng tự động lấy kênh từ @handle, link kênh hoặc hồ sơ Lumina'}
+                      ? `Đã xác thực kênh riêng: ${settings.youtubeChannel?.channelTitle || 'Kênh YouTube'}`
+                      : settings?.youtubeConfigured
+                        ? 'Đăng nhập bằng tài khoản Google thật của bạn để cấp quyền tự động tải video lên YouTube'
+                        : 'Chưa cấu hình Google OAuth App (Client ID/Secret) trên máy chủ.'}
                   </p>
                 </div>
                 {settings?.youtubeConnected ? (
@@ -358,7 +334,7 @@ export function SettingsModal() {
                       onClick={async () => {
                         const res = await api.disconnectYoutube();
                         setSettings(res.settings);
-                        notify('Đã ngắt kết nối YouTube.', 'success');
+                        notify('Đã ngắt kết nối YouTube OAuth.', 'success');
                       }}
                       className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5"
                     >
@@ -369,94 +345,72 @@ export function SettingsModal() {
                 ) : (
                   <button
                     type="button"
-                    disabled={connectingPlatform === 'youtube'}
+                    disabled={connectingPlatform === 'youtube' || !settings?.youtubeConfigured}
                     onClick={handleConnectYoutube}
-                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5 shrink-0"
-                  >
-                    {connectingPlatform === 'youtube' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="w-3.5 h-3.5" />
-                    )}
-                    <span>{settings?.youtubeConfigured ? 'Đăng nhập OAuth YouTube' : 'Kết nối 1-Chạm YouTube'}</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="apple-inset p-4 space-y-2.5">
-                <label className="block text-xs font-semibold">
-                  Tự động nhận diện kênh YouTube (không cần khóa Developer)
-                </label>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  Dán link kênh (VD: youtube.com/@tenkenh) hoặc @handle — hoặc để trống để tự gắn kênh từ hồ sơ Creator hiện tại.
-                </p>
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={youtubeQuickInput}
-                    onChange={(e) => setYoutubeQuickInput(e.target.value)}
-                    placeholder="@tenkenh hoặc https://youtube.com/@tenkenh (có thể bỏ trống)"
-                    className="apple-input flex-1 min-w-0 px-3.5 py-2 text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={connectingPlatform === 'youtube'}
-                    onClick={handleConnectYoutube}
-                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                   >
                     {connectingPlatform === 'youtube' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Youtube className="w-3.5 h-3.5" />
                     )}
-                    <span>Tự động lấy & liên kết</span>
+                    <span>Đăng nhập Google / YouTube</span>
                   </button>
-                </div>
+                )}
               </div>
 
-              <details className="apple-inset p-3.5 group">
-                <summary className="cursor-pointer list-none flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
-                  <span>Cấu hình OAuth API Nâng Cao (Dành cho Nhà phát triển)</span>
-                  <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
-                </summary>
-                <div className="grid gap-3 pt-3 mt-3 border-t border-[var(--border-hairline)]">
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      Google OAuth Client ID {settings?.youtubeClientIdPreview && `(${settings.youtubeClientIdPreview})`}
-                    </label>
-                    <input
-                      type="text"
-                      value={youtubeClientId}
-                      onChange={(e) => setYoutubeClientId(e.target.value)}
-                      placeholder="xxxx.apps.googleusercontent.com"
-                      className="apple-input w-full px-3.5 py-2 text-xs"
-                    />
+              {isAdmin ? (
+                <details className="apple-inset p-3.5 group" open={!settings?.youtubeConfigured}>
+                  <summary className="cursor-pointer list-none flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
+                    <span>Quản trị viên (Admin): Cấu hình Google Cloud OAuth App</span>
+                    <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
+                  </summary>
+                  <div className="grid gap-3 pt-3 mt-3 border-t border-[var(--border-hairline)]">
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                        Google OAuth Client ID {settings?.youtubeClientIdPreview && `(${settings.youtubeClientIdPreview})`}
+                      </label>
+                      <input
+                        type="text"
+                        value={youtubeClientId}
+                        onChange={(e) => setYoutubeClientId(e.target.value)}
+                        placeholder="xxxx.apps.googleusercontent.com"
+                        className="apple-input w-full px-3.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                        Google OAuth Client Secret
+                      </label>
+                      <input
+                        type="password"
+                        value={youtubeClientSecret}
+                        onChange={(e) => setYoutubeClientSecret(e.target.value)}
+                        placeholder="GOCSPX-..."
+                        className="apple-input w-full px-3.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                        Redirect URI (Dán vào Authorized Redirect URIs trên Google Cloud)
+                      </label>
+                      <input
+                        type="text"
+                        value={youtubeRedirectUri}
+                        onChange={(e) => setYoutubeRedirectUri(e.target.value)}
+                        className="apple-input w-full px-3.5 py-2 text-xs font-mono"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      Google OAuth Client Secret
-                    </label>
-                    <input
-                      type="password"
-                      value={youtubeClientSecret}
-                      onChange={(e) => setYoutubeClientSecret(e.target.value)}
-                      placeholder="GOCSPX-..."
-                      className="apple-input w-full px-3.5 py-2 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      Redirect URI
-                    </label>
-                    <input
-                      type="text"
-                      value={youtubeRedirectUri}
-                      onChange={(e) => setYoutubeRedirectUri(e.target.value)}
-                      className="apple-input w-full px-3.5 py-2 text-xs font-mono"
-                    />
-                  </div>
+                </details>
+              ) : (
+                <div className="apple-inset p-3.5 flex items-start gap-2.5 text-xs text-[var(--text-secondary)]">
+                  <ShieldCheck className="w-4 h-4 text-[var(--accent-blue)] shrink-0 mt-0.5" />
+                  <span>
+                    Mỗi tài khoản lưu token YouTube OAuth 2.0 riêng biệt trên cơ sở dữ liệu bảo mật. Bạn chỉ cần đăng nhập Google một lần qua nút trên (khi Admin kích hoạt OAuth App) hoặc tải MP4 thành phẩm về tự đăng.
+                  </span>
                 </div>
-              </details>
+              )}
             </div>
           )}
 
@@ -464,11 +418,13 @@ export function SettingsModal() {
             <div className="space-y-4">
               <div className="apple-inset p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <h3 className="text-sm font-semibold">Trạng thái TikTok Creator</h3>
+                  <h3 className="text-sm font-semibold">Kết nối TikTok Login & Upload OAuth 2.0</h3>
                   <p className="text-xs text-[var(--text-secondary)]">
                     {settings?.tiktokConnected
-                      ? `Đã liên kết: ${settings.tiktokAccount?.displayName || 'TikTok Account'}${settings.tiktokAccount?.handle ? ` (${settings.tiktokAccount.handle})` : ''}`
-                      : 'Sẵn sàng tự động lấy tài khoản từ @handle, link TikTok hoặc hồ sơ Lumina'}
+                      ? `Đã xác thực tài khoản riêng: ${settings.tiktokAccount?.displayName || 'TikTok Account'}`
+                      : settings?.tiktokConfigured
+                        ? 'Đăng nhập trực tiếp qua cổng ủy quyền TikTok Developer để đẩy video tự động'
+                        : 'Chưa cấu hình TikTok Developer App (Client Key/Secret) trên máy chủ.'}
                   </p>
                 </div>
                 {settings?.tiktokConnected ? (
@@ -489,7 +445,7 @@ export function SettingsModal() {
                       onClick={async () => {
                         const res = await api.disconnectTiktok();
                         setSettings(res.settings);
-                        notify('Đã ngắt kết nối TikTok.', 'success');
+                        notify('Đã ngắt kết nối TikTok OAuth.', 'success');
                       }}
                       className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5"
                     >
@@ -500,100 +456,78 @@ export function SettingsModal() {
                 ) : (
                   <button
                     type="button"
-                    disabled={connectingPlatform === 'tiktok'}
+                    disabled={connectingPlatform === 'tiktok' || !settings?.tiktokConfigured}
                     onClick={handleConnectTiktok}
-                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5 shrink-0"
-                  >
-                    {connectingPlatform === 'tiktok' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="w-3.5 h-3.5" />
-                    )}
-                    <span>{settings?.tiktokConfigured ? 'Đăng nhập OAuth TikTok' : 'Kết nối 1-Chạm TikTok'}</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="apple-inset p-4 space-y-2.5">
-                <label className="block text-xs font-semibold">
-                  Tự động nhận diện kênh TikTok (không cần khóa Developer)
-                </label>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  Dán link TikTok (VD: tiktok.com/@tenkenh) hoặc @handle — hoặc để trống để tự tạo liên kết theo tên Creator của bạn.
-                </p>
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={tiktokQuickInput}
-                    onChange={(e) => setTiktokQuickInput(e.target.value)}
-                    placeholder="@tenkenh hoặc https://www.tiktok.com/@tenkenh (có thể bỏ trống)"
-                    className="apple-input flex-1 min-w-0 px-3.5 py-2 text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={connectingPlatform === 'tiktok'}
-                    onClick={handleConnectTiktok}
-                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                    className="apple-btn-primary px-4 py-2 text-xs flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                   >
                     {connectingPlatform === 'tiktok' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Share2 className="w-3.5 h-3.5" />
                     )}
-                    <span>Tự động lấy & liên kết</span>
+                    <span>Đăng nhập TikTok OAuth</span>
                   </button>
-                </div>
+                )}
               </div>
 
-              <details className="apple-inset p-3.5 group">
-                <summary className="cursor-pointer list-none flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
-                  <span>Cấu hình OAuth API Nâng Cao (Dành cho Nhà phát triển)</span>
-                  <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
-                </summary>
-                <div className="grid gap-3 pt-3 mt-3 border-t border-[var(--border-hairline)]">
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      TikTok Client Key {settings?.tiktokClientKeyPreview && `(${settings.tiktokClientKeyPreview})`}
-                    </label>
-                    <input
-                      type="text"
-                      value={tiktokClientKey}
-                      onChange={(e) => setTiktokClientKey(e.target.value)}
-                      placeholder="aw..."
-                      className="apple-input w-full px-3.5 py-2 text-xs"
-                    />
+              {isAdmin ? (
+                <details className="apple-inset p-3.5 group" open={!settings?.tiktokConfigured}>
+                  <summary className="cursor-pointer list-none flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
+                    <span>Quản trị viên (Admin): Cấu hình TikTok Developer OAuth App</span>
+                    <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
+                  </summary>
+                  <div className="grid gap-3 pt-3 mt-3 border-t border-[var(--border-hairline)]">
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                        TikTok Client Key {settings?.tiktokClientKeyPreview && `(${settings.tiktokClientKeyPreview})`}
+                      </label>
+                      <input
+                        type="text"
+                        value={tiktokClientKey}
+                        onChange={(e) => setTiktokClientKey(e.target.value)}
+                        placeholder="aw..."
+                        className="apple-input w-full px-3.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                        TikTok Client Secret
+                      </label>
+                      <input
+                        type="password"
+                        value={tiktokClientSecret}
+                        onChange={(e) => setTiktokClientSecret(e.target.value)}
+                        placeholder="Nhập Client Secret"
+                        className="apple-input w-full px-3.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                        Redirect URI (Dán vào Login Kit Redirect URI trên TikTok Developer)
+                      </label>
+                      <input
+                        type="text"
+                        value={tiktokRedirectUri}
+                        onChange={(e) => setTiktokRedirectUri(e.target.value)}
+                        className="apple-input w-full px-3.5 py-2 text-xs font-mono"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      TikTok Client Secret
-                    </label>
-                    <input
-                      type="password"
-                      value={tiktokClientSecret}
-                      onChange={(e) => setTiktokClientSecret(e.target.value)}
-                      placeholder="Nhập Client Secret"
-                      className="apple-input w-full px-3.5 py-2 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      Redirect URI
-                    </label>
-                    <input
-                      type="text"
-                      value={tiktokRedirectUri}
-                      onChange={(e) => setTiktokRedirectUri(e.target.value)}
-                      className="apple-input w-full px-3.5 py-2 text-xs font-mono"
-                    />
-                  </div>
+                </details>
+              ) : (
+                <div className="apple-inset p-3.5 flex items-start gap-2.5 text-xs text-[var(--text-secondary)]">
+                  <ShieldCheck className="w-4 h-4 text-[var(--accent-blue)] shrink-0 mt-0.5" />
+                  <span>
+                    Xác thực OAuth 2.0 chuẩn PKCE gắn riêng theo từng tài khoản thành viên. Khi Admin cấu hình Client Key/Secret, bạn bấm "Đăng nhập TikTok OAuth" để liên kết kênh chính chủ của mình.
+                  </span>
                 </div>
-              </details>
+              )}
             </div>
           )}
 
           {tab === 'system' && (
             <div className="space-y-4">
-              {/* Server-Side Cookies Vault */}
+              {isAdmin && (
               <div className="apple-inset p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -705,6 +639,7 @@ export function SettingsModal() {
                   )}
                 </div>
               </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
@@ -727,7 +662,7 @@ export function SettingsModal() {
                 ))}
               </div>
 
-              {health?.database && (
+              {isAdmin && health?.database && (
                 <div className="apple-inset p-3.5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold">Trạng Thái Lưu Trữ Hệ Thống</span>
@@ -776,14 +711,16 @@ export function SettingsModal() {
           >
             Đóng
           </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="apple-btn-primary px-5 py-2 text-xs"
-          >
-            {saving ? 'Đang lưu...' : 'Lưu Cài Đặt'}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="apple-btn-primary px-5 py-2 text-xs"
+            >
+              {saving ? 'Đang lưu...' : 'Lưu Cài Đặt Admin'}
+            </button>
+          )}
         </div>
     </ModalShell>
   );

@@ -6,13 +6,19 @@ import express from 'express';
 import multer from 'multer';
 import { v4 as uuid } from 'uuid';
 import { getDatabaseHealth } from '../db/database.js';
-import { getRequestAuthUser, requireAuth, requireQuota } from '../services/authService.js';
+import {
+  getRequestAuthUser,
+  requireAdmin,
+  requireAuth,
+  requireQuota,
+  type AuthUser,
+} from '../services/authService.js';
 import { consumeUserQuota } from '../services/quotaService.js';
 import {
   discoverHotVideos,
   getExpressStatus,
   getServerAzJob,
-  listActiveServerJobs,
+  listActiveServerJobsForUser,
   runAutoPilotCycle,
   runExpressPipeline,
   startServerAzJob,
@@ -48,7 +54,6 @@ import {
   disconnectTiktok,
   getTiktokAuthUrl,
   handleTiktokCallback,
-  quickConnectTiktokAccount,
 } from '../services/tiktokService.js';
 import {
   generateProjectVoiceover,
@@ -61,22 +66,23 @@ import {
   disconnectYoutube,
   getYoutubeAuthUrl,
   handleYoutubeCallback,
-  quickConnectYoutubeChannel,
 } from '../services/youtubeService.js';
 import {
   COOKIES_PATH,
   DEFAULT_PRO_AUDIO,
   DEFAULT_PRO_RENDER,
+  canAccessProject,
   deleteProject,
   getAutoPilotConfig,
   getProject,
   getProjectDir,
+  getProjectOwnerId,
   getPublicSettings,
+  getPublicSettingsForUser,
   getSettings,
   listAutoPilotLogs,
-  listProjects,
   listProjectsForUser,
-  listPublishJobs,
+  listPublishJobsForUser,
   toMediaUrl,
   updateAutoPilotConfig,
   UPLOADS_DIR,
@@ -189,6 +195,43 @@ function enrichProject(project: Project) {
   };
 }
 
+function extractVideoUrl(raw?: string): string {
+  const txt = (raw || '').trim();
+  if (!txt) return '';
+  const match = txt.match(/https?:\/\/[^\s<>"'\u3000]+/i);
+  if (!match?.[0]) return txt;
+  return match[0].replace(/[),.;!?]+$/, '');
+}
+
+function resolveRequestOrigin(req: express.Request): string {
+  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+  const proto = protoHeader || req.protocol || 'http';
+  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:4310';
+  return `${proto}://${host}`;
+}
+
+async function resolveOwnedProject(
+  req: express.Request,
+  res: express.Response,
+  projectId: string,
+): Promise<{ user: AuthUser; project: Project } | null> {
+  const user = (await getRequestAuthUser(req))!;
+  const project = getProject(projectId);
+  if (!project) {
+    res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+    return null;
+  }
+  if (!canAccessProject(project.id, user)) {
+    res.status(403).json({
+      ok: false,
+      code: 'FORBIDDEN_PROJECT',
+      message: 'Bạn không có quyền truy cập dự án thuộc tài khoản khác.',
+    });
+    return null;
+  }
+  return { user, project };
+}
+
 export function createApiRouter() {
   const router = express.Router();
 
@@ -243,17 +286,20 @@ export function createApiRouter() {
     getCachedCapabilities().catch(() => {});
   }, 800);
 
-  router.get('/health', async (_req, res) => {
-    const [capabilities, database] = await Promise.all([
+  router.get('/health', async (req, res) => {
+    const user = await getRequestAuthUser(req);
+    const isAdmin = user?.plan === 'admin';
+    const [capabilities, database, settings] = await Promise.all([
       getCachedCapabilities(),
-      getCachedDbHealth().catch(() => null),
+      isAdmin ? getCachedDbHealth().catch(() => null) : Promise.resolve(null),
+      getPublicSettingsForUser(user),
     ]);
     res.json({
       ok: true,
       capabilities,
       database,
-      settings: getPublicSettings(),
-      projectCount: listProjects().length,
+      settings,
+      projectCount: user ? listProjectsForUser(user.userId, isAdmin).length : 0,
       languages: LANGUAGE_META,
     });
   });
@@ -327,12 +373,13 @@ export function createApiRouter() {
     }
   });
 
-  // Public Settings Snapshot (zero secret leaks)
-  router.get('/settings', (_req, res) => {
-    res.json({ ok: true, settings: getPublicSettings() });
+  // Public Settings Snapshot (zero secret leaks; admin-only previews strictly gated)
+  router.get('/settings', async (req, res) => {
+    const user = await getRequestAuthUser(req);
+    res.json({ ok: true, settings: await getPublicSettingsForUser(user) });
   });
 
-  router.put('/settings', requireAuth, async (req, res) => {
+  router.put('/settings', requireAdmin, async (req, res) => {
     const user = (await getRequestAuthUser(req))!;
     const body = req.body as Record<string, string | undefined>;
     const patch: Record<string, string> = {};
@@ -348,20 +395,18 @@ export function createApiRouter() {
     ] as const;
 
     for (const f of fields) {
-      if (f === 'geminiApiKey' && user.plan !== 'admin') {
-        continue; // Regular users use built-in server Gemini Pro automatically
-      }
       if (typeof body[f] === 'string') {
         patch[f] = body[f]!.trim();
       }
     }
     updateSettings(patch);
-    res.json({ ok: true, settings: getPublicSettings() });
+    res.json({ ok: true, settings: await getPublicSettingsForUser(user) });
   });
 
-  // Server-side Cookies Vault
-  router.post('/settings/cookies', requireAuth, upload.single('cookies'), (req, res) => {
+  // Server-side Cookies Vault (Admin ONLY)
+  router.post('/settings/cookies', requireAdmin, upload.single('cookies'), async (req, res) => {
     try {
+      const user = (await getRequestAuthUser(req))!;
       let content = '';
       if (req.file?.path) {
         content = fs.readFileSync(req.file.path, 'utf8');
@@ -392,7 +437,7 @@ export function createApiRouter() {
 
       fs.mkdirSync(path.dirname(COOKIES_PATH), { recursive: true });
       fs.writeFileSync(COOKIES_PATH, trimmed, 'utf8');
-      res.json({ ok: true, settings: getPublicSettings() });
+      res.json({ ok: true, settings: await getPublicSettingsForUser(user) });
     } catch (err) {
       res.status(500).json({
         ok: false,
@@ -401,12 +446,13 @@ export function createApiRouter() {
     }
   });
 
-  router.delete('/settings/cookies', requireAuth, (_req, res) => {
+  router.delete('/settings/cookies', requireAdmin, async (req, res) => {
     try {
+      const user = (await getRequestAuthUser(req))!;
       if (fs.existsSync(COOKIES_PATH)) {
         fs.unlinkSync(COOKIES_PATH);
       }
-      res.json({ ok: true, settings: getPublicSettings() });
+      res.json({ ok: true, settings: await getPublicSettingsForUser(user) });
     } catch (err) {
       res.status(500).json({
         ok: false,
@@ -461,12 +507,12 @@ export function createApiRouter() {
     res.json({ ok: true, config: getAutoPilotConfig(), logs: listAutoPilotLogs() });
   });
 
-  router.put('/autopilot/config', requireAuth, (req, res) => {
+  router.put('/autopilot/config', requireAdmin, (req, res) => {
     const updated = updateAutoPilotConfig(req.body || {});
     res.json({ ok: true, config: updated });
   });
 
-  router.post('/autopilot/run', requireAuth, requireQuota({ aiCredits: 2, renders: 1 }), async (_req, res) => {
+  router.post('/autopilot/run', requireAdmin, requireQuota({ aiCredits: 2, renders: 1 }), async (_req, res) => {
     runAutoPilotCycle(true).catch((err) => console.error('[AutoPilot Error]', err));
     res.json({ ok: true, started: true, logs: listAutoPilotLogs() });
   });
@@ -475,7 +521,7 @@ export function createApiRouter() {
     res.json({ ok: true, logs: listAutoPilotLogs(), config: getAutoPilotConfig() });
   });
 
-  router.post('/autopilot/ai-tune', requireAuth, requireQuota({ aiCredits: 2 }), async (req, res) => {
+  router.post('/autopilot/ai-tune', requireAdmin, requireQuota({ aiCredits: 2 }), async (req, res) => {
     try {
       const merged = { ...getAutoPilotConfig(), ...(req.body || {}) };
       const result = await aiTuneAutoPilotConfig(merged);
@@ -516,12 +562,12 @@ export function createApiRouter() {
     res.json({ ok: true, meme: asset });
   });
 
-  router.delete('/memes/:id', requireAuth, (req, res) => {
+  router.delete('/memes/:id', requireAdmin, (req, res) => {
     const ok = deleteMemeById(String(req.params.id));
     res.json({ ok });
   });
 
-  // Projects (scoped per user + shared unowned demos)
+  // Projects (strictly isolated per owner + Admin access)
   router.get('/projects', requireAuth, async (req, res) => {
     const user = (await getRequestAuthUser(req))!;
     const items = listProjectsForUser(user.userId, user.plan === 'admin').map((p) => ({
@@ -531,22 +577,16 @@ export function createApiRouter() {
     res.json({ ok: true, projects: items });
   });
 
-  router.get('/projects/:id', requireAuth, (req, res) => {
-    const p = getProject(String(req.params.id));
-    if (!p) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-      return;
-    }
-    res.json({ ok: true, ...enrichProject(p) });
+  router.get('/projects/:id', requireAuth, async (req, res) => {
+    const owned = await resolveOwnedProject(req, res, String(req.params.id));
+    if (!owned) return;
+    res.json({ ok: true, ...enrichProject(owned.project) });
   });
 
   router.patch('/projects/:id', requireAuth, async (req, res) => {
-    const user = (await getRequestAuthUser(req))!;
-    const existing = getProject(String(req.params.id));
-    if (!existing) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-      return;
-    }
+    const owned = await resolveOwnedProject(req, res, String(req.params.id));
+    if (!owned) return;
+    const { user, project: existing } = owned;
     const patch = req.body as Partial<Project>;
     const updated: Project = {
       ...existing,
@@ -567,8 +607,10 @@ export function createApiRouter() {
     res.json({ ok: true, ...enrichProject(saved) });
   });
 
-  router.delete('/projects/:id', requireAuth, (req, res) => {
-    const removed = deleteProject(String(req.params.id));
+  router.delete('/projects/:id', requireAuth, async (req, res) => {
+    const owned = await resolveOwnedProject(req, res, String(req.params.id));
+    if (!owned) return;
+    const removed = deleteProject(owned.project.id);
     res.json({ ok: removed });
   });
 
@@ -602,9 +644,9 @@ export function createApiRouter() {
   // Global URL Import
   router.post('/projects/import-url', requireAuth, upload.single('cookies'), async (req, res) => {
     const user = (await getRequestAuthUser(req))!;
-    const url = (req.body?.url as string | undefined)?.trim();
-    if (!url) {
-      res.status(400).json({ ok: false, message: 'Vui lòng dán đường dẫn video.' });
+    const url = extractVideoUrl(req.body?.url as string | undefined);
+    if (!url || !/^https?:\/\//i.test(url)) {
+      res.status(400).json({ ok: false, message: 'Vui lòng dán đường dẫn video hợp lệ (bắt đầu bằng https://).' });
       return;
     }
     const id = uuid();
@@ -681,12 +723,10 @@ export function createApiRouter() {
     '/projects/:id/express-run',
     requireAuth,
     requireQuota({ aiCredits: 3, renders: 1 }),
-    (req, res) => {
-      const proj = getProject(String(req.params.id));
-      if (!proj) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-        return;
-      }
+    async (req, res) => {
+      const owned = await resolveOwnedProject(req, res, String(req.params.id));
+      if (!owned) return;
+      const proj = owned.project;
       runExpressPipeline(proj.id, req.body || {}).catch((err) =>
         console.error('[Express Error]', err),
       );
@@ -694,14 +734,15 @@ export function createApiRouter() {
     },
   );
 
-  router.get('/projects/:id/express-status', requireAuth, (req, res) => {
-    const id = String(req.params.id);
-    const status = getExpressStatus(id);
-    const proj = getProject(id);
+  router.get('/projects/:id/express-status', requireAuth, async (req, res) => {
+    const owned = await resolveOwnedProject(req, res, String(req.params.id));
+    if (!owned) return;
+    const proj = owned.project;
+    const status = getExpressStatus(proj.id);
     res.json({
       ok: true,
       expressStatus: status,
-      ...(proj ? enrichProject(proj) : {}),
+      ...enrichProject(proj),
     });
   });
 
@@ -710,24 +751,35 @@ export function createApiRouter() {
     '/express/auto',
     requireAuth,
     requireQuota({ aiCredits: 3, renders: 1 }),
-    (req, res) => {
+    async (req, res) => {
+      const user = (await getRequestAuthUser(req))!;
       const body = (req.body || {}) as Record<string, unknown>;
-      if (typeof body.projectId === 'string' && body.projectId && !getProject(body.projectId)) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án trên server.' });
-        return;
+      if (typeof body.projectId === 'string' && body.projectId) {
+        const owned = await resolveOwnedProject(req, res, body.projectId);
+        if (!owned) return;
       }
-      const job = startServerAzJob(body);
+      const cleanUrl = typeof body.url === 'string' ? extractVideoUrl(body.url) : undefined;
+      const job = startServerAzJob({
+        ...body,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ownerUserId: user.userId,
+      });
       res.json({ ok: true, job });
     },
   );
 
-  router.get('/express/jobs/:jobId', requireAuth, (req, res) => {
+  router.get('/express/jobs/:jobId', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
     const job = getServerAzJob(String(req.params.jobId));
     if (!job) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ A-Z trên server.' });
       return;
     }
-    const proj = job.projectId ? getProject(job.projectId) : null;
+    if (user.plan !== 'admin' && job.ownerUserId && job.ownerUserId !== user.userId) {
+      res.status(403).json({ ok: false, message: 'Bạn không có quyền xem tác vụ này.' });
+      return;
+    }
+    const proj = job.projectId && canAccessProject(job.projectId, user) ? getProject(job.projectId) : null;
     res.json({
       ok: true,
       job,
@@ -735,8 +787,9 @@ export function createApiRouter() {
     });
   });
 
-  router.get('/jobs/active', requireAuth, (_req, res) => {
-    res.json({ ok: true, jobs: listActiveServerJobs() });
+  router.get('/jobs/active', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    res.json({ ok: true, jobs: listActiveServerJobsForUser(user.userId, user.plan === 'admin') });
   });
 
   // Script & Viral SEO
@@ -746,11 +799,9 @@ export function createApiRouter() {
     requireQuota({ aiCredits: 2 }),
     async (req, res) => {
       try {
-        const proj = getProject(String(req.params.id));
-        if (!proj) {
-          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-          return;
-        }
+        const owned = await resolveOwnedProject(req, res, String(req.params.id));
+        if (!owned) return;
+        const proj = owned.project;
         const niche = (req.body?.niche as NicheType) || proj.niche;
         const tone = (req.body?.tone as ToneType) || proj.tone;
         const targetFormat = (req.body?.targetFormat as AspectRatio) || proj.targetFormat;
@@ -799,11 +850,9 @@ export function createApiRouter() {
     requireQuota({ aiCredits: 2 }),
     async (req, res) => {
       try {
-        const proj = getProject(String(req.params.id));
-        if (!proj) {
-          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-          return;
-        }
+        const owned = await resolveOwnedProject(req, res, String(req.params.id));
+        if (!owned) return;
+        const proj = owned.project;
         const viralSeo = await generateViralSeoForProject(proj);
         const saved = upsertProject({ ...proj, seo: viralSeo });
         res.json({ ok: true, ...enrichProject(saved) });
@@ -880,11 +929,9 @@ export function createApiRouter() {
     requireQuota({ aiCredits: 2 }),
     async (req, res) => {
       try {
-        const existing = getProject(String(req.params.id));
-        if (!existing) {
-          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-          return;
-        }
+        const owned = await resolveOwnedProject(req, res, String(req.params.id));
+        if (!owned) return;
+        const existing = owned.project;
         const patched = upsertProject({
           ...existing,
           outputLanguage: (req.body?.outputLanguage as OutputLanguage) || existing.outputLanguage,
@@ -921,11 +968,9 @@ export function createApiRouter() {
 
   router.post('/projects/:id/bgm/select', requireAuth, async (req, res) => {
     try {
-      const proj = getProject(String(req.params.id));
-      if (!proj) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-        return;
-      }
+      const owned = await resolveOwnedProject(req, res, String(req.params.id));
+      if (!owned) return;
+      const proj = owned.project;
       const presetId = (req.body?.presetId as BgmPresetId) || 'apple-minimal';
       if (presetId === 'none') {
         const saved = upsertProject({
@@ -976,11 +1021,9 @@ export function createApiRouter() {
     requireQuota({ aiCredits: 3 }),
     async (req, res) => {
       try {
-        const proj = getProject(String(req.params.id));
-        if (!proj) {
-          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-          return;
-        }
+        const owned = await resolveOwnedProject(req, res, String(req.params.id));
+        if (!owned) return;
+        const proj = owned.project;
         const track = await generateLyriaBgm(getProjectDir(proj.id), req.body?.prompt);
         const saved = upsertProject({
           ...proj,
@@ -1002,9 +1045,11 @@ export function createApiRouter() {
 
   router.post('/projects/:id/bgm/upload', requireAuth, upload.single('audio'), async (req, res) => {
     try {
-      const proj = getProject(String(req.params.id));
-      if (!proj || !req.file) {
-        res.status(400).json({ ok: false, message: 'Thiếu dự án hoặc file nhạc nền.' });
+      const owned = await resolveOwnedProject(req, res, String(req.params.id));
+      if (!owned) return;
+      const proj = owned.project;
+      if (!req.file) {
+        res.status(400).json({ ok: false, message: 'Thiếu file nhạc nền.' });
         return;
       }
       const ext = path.extname(req.file.originalname || '.mp3') || '.mp3';
@@ -1028,22 +1073,16 @@ export function createApiRouter() {
   });
 
   // YPP Compliance
-  router.get('/projects/:id/compliance', requireAuth, (req, res) => {
-    const proj = getProject(String(req.params.id));
-    if (!proj) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-      return;
-    }
-    res.json({ ok: true, compliance: evaluateCompliance(proj) });
+  router.get('/projects/:id/compliance', requireAuth, async (req, res) => {
+    const owned = await resolveOwnedProject(req, res, String(req.params.id));
+    if (!owned) return;
+    res.json({ ok: true, compliance: evaluateCompliance(owned.project) });
   });
 
-  router.post('/projects/:id/compliance/autofix', requireAuth, (req, res) => {
-    const proj = getProject(String(req.params.id));
-    if (!proj) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-      return;
-    }
-    const fixed = upsertProject(applyComplianceAutoFix(proj));
+  router.post('/projects/:id/compliance/autofix', requireAuth, async (req, res) => {
+    const owned = await resolveOwnedProject(req, res, String(req.params.id));
+    if (!owned) return;
+    const fixed = upsertProject(applyComplianceAutoFix(owned.project));
     res.json({ ok: true, ...enrichProject(fixed) });
   });
 
@@ -1053,11 +1092,9 @@ export function createApiRouter() {
     requireQuota({ aiCredits: 2 }),
     async (req, res) => {
       try {
-        const proj = getProject(String(req.params.id));
-        if (!proj) {
-          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-          return;
-        }
+        const owned = await resolveOwnedProject(req, res, String(req.params.id));
+        if (!owned) return;
+        const proj = owned.project;
         const result = await optimizeProjectWithAi(proj);
         const saved = upsertProject(result.project);
         res.json({ ok: true, ...enrichProject(saved), report: result.report });
@@ -1073,11 +1110,9 @@ export function createApiRouter() {
     requireAuth,
     requireQuota({ renders: 1 }),
     async (req, res) => {
-      const proj = getProject(String(req.params.id));
-      if (!proj) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-        return;
-      }
+      const owned = await resolveOwnedProject(req, res, String(req.params.id));
+      if (!owned) return;
+      const proj = owned.project;
       if (!proj.fullVoiceoverPath || !fs.existsSync(proj.fullVoiceoverPath)) {
         res.status(400).json({
           ok: false,
@@ -1106,21 +1141,23 @@ export function createApiRouter() {
     },
   );
 
-  router.get('/projects/:id/render/status', requireAuth, (req, res) => {
-    const id = String(req.params.id);
-    const status = getRenderStatus(id);
-    const proj = getProject(id);
+  router.get('/projects/:id/render/status', requireAuth, async (req, res) => {
+    const owned = await resolveOwnedProject(req, res, String(req.params.id));
+    if (!owned) return;
+    const proj = owned.project;
+    const status = getRenderStatus(proj.id);
     res.json({
       ok: true,
       renderStatus: status,
-      ...(proj ? enrichProject(proj) : {}),
+      ...enrichProject(proj),
     });
   });
 
-  // OAuth YouTube & TikTok
-  router.get('/auth/youtube/url', requireAuth, async (_req, res) => {
+  // Real Per-User OAuth 2.0 YouTube & TikTok
+  router.get('/auth/youtube/url', requireAuth, async (req, res) => {
     try {
-      res.json({ ok: true, url: await getYoutubeAuthUrl() });
+      const user = (await getRequestAuthUser(req))!;
+      res.json({ ok: true, url: await getYoutubeAuthUrl(user.userId, resolveRequestOrigin(req)) });
     } catch (err) {
       res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
@@ -1128,15 +1165,16 @@ export function createApiRouter() {
 
   router.get('/auth/youtube/callback', async (req, res) => {
     const code = req.query.code as string | undefined;
-    if (!code) {
-      res.status(400).send('Thiếu authorization code từ Google.');
+    const state = (req.query.state as string | undefined) || '';
+    if (!code || !state) {
+      res.status(400).send('Thiếu authorization code hoặc state bảo mật từ Google OAuth.');
       return;
     }
     try {
-      const info = await handleYoutubeCallback(code);
+      const info = await handleYoutubeCallback(code, state);
       res.send(
         `<html><body style="font-family:-apple-system,Segoe UI,sans-serif;padding:40px;text-align:center;">
-          <h2>Kết nối YouTube thành công!</h2>
+          <h2>Kết nối YouTube OAuth thành công!</h2>
           <p>Kênh: <strong>${info.channelTitle || 'YouTube Channel'}</strong></p>
           <p>Bạn có thể đóng cửa sổ này và quay lại Lumina Studio.</p>
           <script>if(window.opener){window.opener.postMessage({type:'lumina-oauth',platform:'youtube'},'*');}setTimeout(()=>window.close(),1200);</script>
@@ -1147,40 +1185,16 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/auth/youtube/quick-connect', requireAuth, async (req, res) => {
+  router.post('/auth/youtube/disconnect', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    await disconnectYoutube(user.userId);
+    res.json({ ok: true, settings: await getPublicSettingsForUser(user) });
+  });
+
+  router.get('/auth/tiktok/url', requireAuth, async (req, res) => {
     try {
       const user = (await getRequestAuthUser(req))!;
-      const channel = await quickConnectYoutubeChannel({
-        input: typeof req.body?.input === 'string' ? req.body.input : '',
-        fallbackName: user.displayName || user.username || 'Lumina Creator',
-      });
-      res.json({ ok: true, channel, settings: getPublicSettings() });
-    } catch (err) {
-      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.post('/auth/youtube/disconnect', requireAuth, (_req, res) => {
-    disconnectYoutube();
-    res.json({ ok: true, settings: getPublicSettings() });
-  });
-
-  router.get('/auth/tiktok/url', requireAuth, (_req, res) => {
-    try {
-      res.json({ ok: true, url: getTiktokAuthUrl() });
-    } catch (err) {
-      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.post('/auth/tiktok/quick-connect', requireAuth, async (req, res) => {
-    try {
-      const user = (await getRequestAuthUser(req))!;
-      const account = await quickConnectTiktokAccount({
-        input: typeof req.body?.input === 'string' ? req.body.input : '',
-        fallbackName: user.displayName || user.username || 'Lumina Creator',
-      });
-      res.json({ ok: true, account, settings: getPublicSettings() });
+      res.json({ ok: true, url: getTiktokAuthUrl(user.userId, resolveRequestOrigin(req)) });
     } catch (err) {
       res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
@@ -1189,15 +1203,15 @@ export function createApiRouter() {
   router.get('/auth/tiktok/callback', async (req, res) => {
     const code = req.query.code as string | undefined;
     const state = (req.query.state as string | undefined) || '';
-    if (!code) {
-      res.status(400).send('Thiếu authorization code từ TikTok.');
+    if (!code || !state) {
+      res.status(400).send('Thiếu authorization code hoặc state bảo mật từ TikTok OAuth.');
       return;
     }
     try {
       const info = await handleTiktokCallback(code, state);
       res.send(
         `<html><body style="font-family:-apple-system,Segoe UI,sans-serif;padding:40px;text-align:center;">
-          <h2>Kết nối TikTok thành công!</h2>
+          <h2>Kết nối TikTok OAuth thành công!</h2>
           <p>Tài khoản: <strong>${info.displayName || 'TikTok Creator'}</strong></p>
           <p>Bạn có thể đóng cửa sổ này và quay lại Lumina Studio.</p>
           <script>if(window.opener){window.opener.postMessage({type:'lumina-oauth',platform:'tiktok'},'*');}setTimeout(()=>window.close(),1200);</script>
@@ -1208,18 +1222,22 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/auth/tiktok/disconnect', requireAuth, (_req, res) => {
-    disconnectTiktok();
-    res.json({ ok: true, settings: getPublicSettings() });
+  router.post('/auth/tiktok/disconnect', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    await disconnectTiktok(user.userId);
+    res.json({ ok: true, settings: await getPublicSettingsForUser(user) });
   });
 
-  // Publish & Scheduler
-  router.get('/publish/jobs', requireAuth, (_req, res) => {
-    res.json({ ok: true, jobs: listPublishJobs() });
+  // Publish & Scheduler (strictly scoped by owner)
+  router.get('/publish/jobs', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    res.json({ ok: true, jobs: listPublishJobsForUser(user.userId, user.plan === 'admin') });
   });
 
   router.post('/projects/:id/publish', requireAuth, async (req, res) => {
     try {
+      const owned = await resolveOwnedProject(req, res, String(req.params.id));
+      if (!owned) return;
       const platform = req.body?.platform === 'tiktok' ? 'tiktok' : 'youtube';
       const mode = req.body?.mode === 'schedule' ? 'schedule' : 'now';
       const privacyStatus = (['public', 'unlisted', 'private'].includes(req.body?.privacyStatus)
@@ -1234,7 +1252,8 @@ export function createApiRouter() {
       }
 
       const job = await createAndMaybeRunPublishJob({
-        projectId: String(req.params.id),
+        ownerUserId: owned.user.userId,
+        projectId: owned.project.id,
         platform,
         mode,
         scheduledAt,
@@ -1249,19 +1268,26 @@ export function createApiRouter() {
   });
 
   router.post('/publish/jobs/:jobId/retry', requireAuth, async (req, res) => {
-    const existing = listPublishJobs().find((j) => j.id === req.params.jobId);
+    const user = (await getRequestAuthUser(req))!;
+    const existing = listPublishJobsForUser(user.userId, user.plan === 'admin').find(
+      (j) => j.id === req.params.jobId,
+    );
     if (!existing) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ.' });
+      res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ của bạn.' });
       return;
     }
-    const updated = await executePublishJob(existing);
+    const ownerId = existing.ownerUserId || getProjectOwnerId(existing.projectId) || user.userId;
+    const updated = await executePublishJob({ ...existing, ownerUserId: ownerId });
     res.json({ ok: updated.status !== 'failed', job: updated });
   });
 
-  router.post('/publish/jobs/:jobId/cancel', requireAuth, (req, res) => {
-    const existing = listPublishJobs().find((j) => j.id === req.params.jobId);
+  router.post('/publish/jobs/:jobId/cancel', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const existing = listPublishJobsForUser(user.userId, user.plan === 'admin').find(
+      (j) => j.id === req.params.jobId,
+    );
     if (!existing) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ.' });
+      res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ của bạn.' });
       return;
     }
     const updated = upsertPublishJob({ ...existing, status: 'cancelled' });

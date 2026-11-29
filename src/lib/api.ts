@@ -466,23 +466,11 @@ export const api = {
     }>(`/api/projects/${id}/render/status`),
 
   getYoutubeAuthUrl: () => requestJson<{ ok: boolean; url: string }>('/api/auth/youtube/url'),
-  quickConnectYoutube: (input?: string) =>
-    requestJson<{ ok: boolean; settings: PublicSettings }>('/api/auth/youtube/quick-connect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: input || '' }),
-    }),
   disconnectYoutube: () =>
     requestJson<{ ok: boolean; settings: PublicSettings }>('/api/auth/youtube/disconnect', {
       method: 'POST',
     }),
   getTiktokAuthUrl: () => requestJson<{ ok: boolean; url: string }>('/api/auth/tiktok/url'),
-  quickConnectTiktok: (input?: string) =>
-    requestJson<{ ok: boolean; settings: PublicSettings }>('/api/auth/tiktok/quick-connect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: input || '' }),
-    }),
   disconnectTiktok: () =>
     requestJson<{ ok: boolean; settings: PublicSettings }>('/api/auth/tiktok/disconnect', {
       method: 'POST',

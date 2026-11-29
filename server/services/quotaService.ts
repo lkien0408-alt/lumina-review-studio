@@ -1,5 +1,5 @@
 import { dbExecute, dbQueryOne } from '../db/database.js';
-import type { AuthUser } from './authService.js';
+import { isAdminIdentity, type AuthUser } from './authService.js';
 
 export type UserPlan = 'guest' | 'free' | 'pro' | 'admin';
 export type QuotaBucket = 'aiCredits' | 'renders' | 'ttsPreviews' | 'aiPosts';
@@ -66,13 +66,16 @@ export function getVnDayWindow(): { dayKey: string; resetAtIso: string } {
   };
 }
 
-export function resolveUserPlan(user: Pick<AuthUser, 'plan' | 'isGuest' | 'username'>): UserPlan {
+export function resolveUserPlan(
+  user: Pick<AuthUser, 'plan' | 'isGuest' | 'username'> & { email?: string },
+): UserPlan {
+  if (isAdminIdentity(user.username, user.email)) {
+    return 'admin';
+  }
   if (user.plan === 'admin' || user.plan === 'pro' || user.plan === 'free' || user.plan === 'guest') {
     return user.plan;
   }
   if (user.isGuest) return 'guest';
-  const adminName = (process.env.ADMIN_USERNAME || 'kienlt').trim().toLowerCase();
-  if (user.username.toLowerCase() === adminName) return 'admin';
   return 'free';
 }
 

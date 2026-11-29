@@ -89,47 +89,25 @@ export function StaggerItem({
 
 interface FluidPageStageProps {
   viewKey: string;
-  direction: 1 | -1;
+  direction?: 1 | -1;
   children: ReactNode;
 }
 
 /**
- * GPU-composited directional slide+depth stage between main studio views.
- * Strictly animates transform & opacity so 60fps stays locked on mobile and desktop.
+ * Smooth, zero-jump opacity crossfade between main studio views.
+ * Avoids layout collapse, horizontal bounce, and AnimatePresence mode="wait" stalls.
  */
-export function FluidPageStage({ viewKey, direction, children }: FluidPageStageProps) {
+export function FluidPageStage({ viewKey, children }: FluidPageStageProps) {
   return (
-    <AnimatePresence mode="wait" custom={direction} initial={false}>
-      <motion.div
-        key={viewKey}
-        custom={direction}
-        variants={{
-          enter: (dir: 1 | -1) => ({
-            opacity: 0,
-            x: dir * 18,
-            scale: 0.992,
-          }),
-          center: {
-            opacity: 1,
-            x: 0,
-            scale: 1,
-          },
-          exit: (dir: 1 | -1) => ({
-            opacity: 0,
-            x: dir * -14,
-            scale: 0.994,
-          }),
-        }}
-        initial="enter"
-        animate="center"
-        exit="exit"
-        transition={{ duration: 0.21, ease: EASE_APPLE }}
-        style={{ willChange: 'transform, opacity' }}
-        className="w-full min-w-0"
-      >
-        {children}
-      </motion.div>
-    </AnimatePresence>
+    <motion.div
+      key={viewKey}
+      initial={{ opacity: 0.78 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.12, ease: 'easeOut' }}
+      className="w-full min-w-0 min-h-[68vh]"
+    >
+      {children}
+    </motion.div>
   );
 }
 

@@ -1,30 +1,65 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { getSettings, updateSettings } from '../store.js';
+import { getSettings } from '../store.js';
 import type { Project } from '../types.js';
+import {
+  deleteUserSocialAccount,
+  getUserSocialTokens,
+  upsertUserSocialAccount,
+  type TiktokOAuthTokens,
+} from './socialAccountStore.js';
 
-const pkceStore = new Map<string, { verifier: string; createdAt: number }>();
+const pkceStore = new Map<
+  string,
+  { userId: string; verifier: string; redirectUri: string; createdAt: number }
+>();
+
+function pruneExpiredStates(): void {
+  const cutoff = Date.now() - 15 * 60_000;
+  for (const [k, v] of pkceStore.entries()) {
+    if (v.createdAt < cutoff) pkceStore.delete(k);
+  }
+}
 
 function base64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function getTiktokAuthUrl(): string {
+function resolveTiktokRedirectUri(origin?: string): string {
+  const s = getSettings();
+  const saved = (s.tiktokRedirectUri || '').trim();
+  const cleanOrigin = (origin || '').trim().replace(/\/$/, '');
+  if (
+    cleanOrigin &&
+    (!saved || (saved.includes('localhost') && !cleanOrigin.includes('localhost') && !cleanOrigin.includes('127.0.0.1')))
+  ) {
+    return `${cleanOrigin}/api/auth/tiktok/callback`;
+  }
+  return saved || `${cleanOrigin || 'http://localhost:4310'}/api/auth/tiktok/callback`;
+}
+
+export function getTiktokAuthUrl(userId: string, requestOrigin?: string): string {
+  if (!userId) {
+    throw new Error('Vui lòng đăng nhập tài khoản trước khi kết nối TikTok OAuth.');
+  }
   const s = getSettings();
   if (!s.tiktokClientKey?.trim() || !s.tiktokClientSecret?.trim()) {
-    throw new Error('Chưa cấu hình TikTok Client Key / Client Secret trong Cài đặt.');
+    throw new Error('Hệ thống chưa cấu hình TikTok Client Key / Client Secret (Admin thiết lập).');
   }
 
-  const state = crypto.randomBytes(16).toString('hex');
+  pruneExpiredStates();
+  const state = crypto.randomBytes(24).toString('hex');
   const verifier = base64Url(crypto.randomBytes(32));
   const challenge = base64Url(crypto.createHash('sha256').update(verifier).digest());
-  pkceStore.set(state, { verifier, createdAt: Date.now() });
+  const redirectUri = resolveTiktokRedirectUri(requestOrigin);
+
+  pkceStore.set(state, { userId, verifier, redirectUri, createdAt: Date.now() });
 
   const params = new URLSearchParams({
     client_key: s.tiktokClientKey.trim(),
     scope: 'user.info.basic,video.upload,video.publish',
     response_type: 'code',
-    redirect_uri: s.tiktokRedirectUri,
+    redirect_uri: redirectUri,
     state,
     code_challenge: challenge,
     code_challenge_method: 'S256',
@@ -36,9 +71,12 @@ export function getTiktokAuthUrl(): string {
 export async function handleTiktokCallback(
   code: string,
   state: string,
-): Promise<{ displayName?: string; openId?: string }> {
+): Promise<{ userId: string; displayName?: string; openId?: string }> {
   const s = getSettings();
-  const saved = pkceStore.get(state);
+  const saved = state ? pkceStore.get(state) : undefined;
+  if (!saved || Date.now() - saved.createdAt > 15 * 60_000) {
+    throw new Error('Phiên xác thực OAuth TikTok đã hết hạn hoặc không hợp lệ. Vui lòng thử lại.');
+  }
   pkceStore.delete(state);
 
   const body = new URLSearchParams({
@@ -46,11 +84,9 @@ export async function handleTiktokCallback(
     client_secret: s.tiktokClientSecret.trim(),
     code,
     grant_type: 'authorization_code',
-    redirect_uri: s.tiktokRedirectUri,
+    redirect_uri: saved.redirectUri,
+    code_verifier: saved.verifier,
   });
-  if (saved?.verifier) {
-    body.set('code_verifier', saved.verifier);
-  }
 
   const tokenRes = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
     method: 'POST',
@@ -74,138 +110,70 @@ export async function handleTiktokCallback(
 
   let displayName = 'Tài khoản TikTok';
   let avatarUrl = '';
+  let profileUrl = '';
   try {
     const infoRes = await fetch(
-      'https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url',
+      'https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url,profile_deep_link',
       {
         headers: { Authorization: `Bearer ${tokenJson.access_token}` },
       },
     );
     const infoJson = (await infoRes.json()) as {
-      data?: { user?: { display_name?: string; avatar_url?: string } };
+      data?: {
+        user?: {
+          display_name?: string;
+          avatar_url?: string;
+          profile_deep_link?: string;
+        };
+      };
     };
     displayName = infoJson.data?.user?.display_name || displayName;
     avatarUrl = infoJson.data?.user?.avatar_url || '';
+    profileUrl = infoJson.data?.user?.profile_deep_link || '';
   } catch {
     // Ignore optional profile error
   }
 
-  updateSettings({
-    tiktokTokens: {
-      access_token: tokenJson.access_token,
-      refresh_token: tokenJson.refresh_token,
-      expires_at: tokenJson.expires_in ? Date.now() + tokenJson.expires_in * 1000 : undefined,
-      open_id: tokenJson.open_id,
-      display_name: displayName,
-      avatar_url: avatarUrl,
-      connectionMode: 'oauth',
-    },
-  });
-
-  return { displayName, openId: tokenJson.open_id };
-}
-
-function slugTiktokHandle(name: string): string {
-  const clean = (name || 'lumina')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/gi, 'd')
-    .toLowerCase()
-    .replace(/[^a-z0-9._]+/g, '')
-    .slice(0, 24);
-  return `@${clean || 'luminacreator'}`;
-}
-
-export async function quickConnectTiktokAccount(opts: {
-  input?: string;
-  fallbackName: string;
-}): Promise<{ displayName: string; handle: string; profileUrl: string; avatarUrl?: string }> {
-  const raw = (opts.input || '').trim();
-  let handle = '';
-  let profileUrl = '';
-
-  if (raw) {
-    if (/^https?:\/\//i.test(raw)) {
-      profileUrl = raw;
-      const m = raw.match(/\/(@[A-Za-z0-9._]+)/);
-      handle = m?.[1] || slugTiktokHandle(opts.fallbackName);
-    } else {
-      const cleaned = raw.replace(/^@+/, '').replace(/[^A-Za-z0-9._]/g, '');
-      handle = cleaned ? `@${cleaned}` : slugTiktokHandle(opts.fallbackName);
-      profileUrl = `https://www.tiktok.com/${handle}`;
-    }
-  } else {
-    handle = slugTiktokHandle(opts.fallbackName);
-    profileUrl = `https://www.tiktok.com/${handle}`;
-  }
-
-  let displayName =
-    raw && !raw.startsWith('http') ? raw.replace(/^@+/, '') : opts.fallbackName || handle.slice(1);
-  let avatarUrl: string | undefined;
-
-  if (raw) {
-    try {
-      const oembedRes = await fetch(
-        `https://www.tiktok.com/oembed?url=${encodeURIComponent(profileUrl)}`,
-        { signal: AbortSignal.timeout(3500) },
-      );
-      if (oembedRes.ok) {
-        const json = (await oembedRes.json()) as {
-          author_name?: string;
-          author_unique_id?: string;
-          thumbnail_url?: string;
-        };
-        if (json.author_name) displayName = json.author_name;
-        if (json.author_unique_id) {
-          handle = `@${json.author_unique_id.replace(/^@+/, '')}`;
-          profileUrl = `https://www.tiktok.com/${handle}`;
-        }
-        if (json.thumbnail_url) avatarUrl = json.thumbnail_url;
-      }
-    } catch {
-      // Graceful fallback
-    }
-  }
-
-  updateSettings({
-    tiktokTokens: {
-      open_id: handle,
-      display_name: displayName.slice(0, 48),
-      avatar_url: avatarUrl,
-      handle,
-      profileUrl,
-      connectionMode: 'channel_link',
-    },
-  });
-
-  return {
-    displayName: displayName.slice(0, 48),
-    handle,
+  const tokenRecord: TiktokOAuthTokens = {
+    access_token: tokenJson.access_token,
+    refresh_token: tokenJson.refresh_token,
+    expires_at: tokenJson.expires_in ? Date.now() + tokenJson.expires_in * 1000 : undefined,
+    open_id: tokenJson.open_id,
+    display_name: displayName,
+    avatar_url: avatarUrl,
     profileUrl,
-    avatarUrl,
+    connectionMode: 'oauth',
   };
+
+  await upsertUserSocialAccount({
+    userId: saved.userId,
+    platform: 'tiktok',
+    tokens: tokenRecord,
+    accountTitle: displayName,
+    accountId: tokenJson.open_id || '',
+    accountUrl: profileUrl,
+    avatarUrl,
+  });
+
+  return { userId: saved.userId, displayName, openId: tokenJson.open_id };
 }
 
-export function disconnectTiktok(): void {
-  updateSettings({ tiktokTokens: undefined });
+export async function disconnectTiktok(userId: string): Promise<void> {
+  await deleteUserSocialAccount(userId, 'tiktok');
 }
 
 export async function uploadToTiktok(
   project: Project,
+  userId: string,
   options: {
     mode: 'inbox_draft' | 'direct_post';
     privacyStatus: 'public' | 'unlisted' | 'private';
   },
 ): Promise<{ publishId: string }> {
-  const s = getSettings();
-  const accessToken = s.tiktokTokens?.access_token;
+  const userTokens = await getUserSocialTokens<TiktokOAuthTokens>(userId, 'tiktok');
+  const accessToken = userTokens?.access_token;
   if (!accessToken) {
-    if (s.tiktokTokens?.connectionMode === 'channel_link') {
-      throw new Error(
-        `Tài khoản ${s.tiktokTokens.display_name || ''} đang ở chế độ Liên kết Nhanh. Bấm "Mở TikTok Upload" để đăng ngay hoặc bổ sung Client Key OAuth trong Cài đặt Nâng Cao để upload tự động.`,
-      );
-    }
-    throw new Error('Bạn chưa kết nối tài khoản TikTok trong Cài đặt.');
+    throw new Error('Bạn chưa đăng nhập & kết nối tài khoản TikTok OAuth cho tài khoản này.');
   }
   if (!project.finalRenderPath || !fs.existsSync(project.finalRenderPath)) {
     throw new Error('Chưa có file video hoàn chỉnh (final_render.mp4). Hãy xuất video trước.');

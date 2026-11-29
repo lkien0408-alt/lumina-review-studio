@@ -100,10 +100,10 @@ export function ImportStep() {
             <div className="relative flex-1 min-w-0">
               <Link2 className="w-4 h-4 text-[var(--text-tertiary)] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
-                type="url"
+                type="text"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="Dán link Douyin, Bilibili, TikTok, YouTube hoặc .mp4..."
+                placeholder="Dán link (hoặc chữ chia sẻ từ TikTok / Douyin / YouTube / .mp4)..."
                 className={`apple-input w-full h-[46px] pl-10 ${
                   platformBadge ? 'pr-28 sm:pr-32' : 'pr-4'
                 } text-sm`}
