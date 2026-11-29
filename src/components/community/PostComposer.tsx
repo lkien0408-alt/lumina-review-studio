@@ -21,12 +21,13 @@ import { LiquidOptionChip, SPRING_SNAPPY } from '../MotionPrimitives';
 
 export function PostComposer() {
   const { profile, createPost } = useCommunity();
-  const { activeProject, compliance, notify } = useStudio();
+  const { projects, activeProject, compliance, notify } = useStudio();
 
   const [topic, setTopic] = useState<CommunityPostTopic>('showcase');
   const [content, setContent] = useState('');
   const [formulaTip, setFormulaTip] = useState('');
   const [showFormulaBox, setShowFormulaBox] = useState(false);
+  const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [mediaUrl, setMediaUrl] = useState<string | undefined>();
   const [mediaType, setMediaType] = useState<'image' | 'video' | undefined>();
   const [attachedProject, setAttachedProject] = useState<AttachedProjectCard | undefined>();
@@ -46,7 +47,7 @@ export function PostComposer() {
     try {
       const res = await communityApi.uploadMedia(file);
       setMediaUrl(res.url);
-      setMediaType(res.mediaType);
+      setMediaType(res.mediaType === 'video' ? 'video' : 'image');
       notify('Đã tải ảnh/video đính kèm lên Server!', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi tải file media', 'error');
@@ -55,25 +56,35 @@ export function PostComposer() {
     }
   }
 
+  function attachSpecificProject(proj: NonNullable<typeof activeProject>) {
+    setAttachedProject({
+      projectId: proj.id,
+      title: proj.title,
+      finalRenderUrl: proj.finalRenderUrl,
+      sourceUrlPath: proj.sourceUrlPath,
+      complianceScore: proj.id === activeProject?.id ? compliance?.score : proj.complianceScore,
+      outputLanguage: proj.outputLanguage,
+      niche: proj.niche,
+      tone: proj.tone,
+      targetFormat: proj.targetFormat,
+      subtitlePreset: proj.proRender?.subtitlePreset,
+      hookSample: proj.scenes?.[0]?.narration,
+    });
+    setShowProjectPicker(false);
+    notify(`Đã đính kèm "${proj.title}" vào bài viết!`, 'success');
+  }
+
   function handleAttachCurrentProject() {
-    if (!activeProject) {
-      notify('Bạn chưa mở dự án nào trong Studio để đính kèm.', 'error');
+    if (projects.length > 1) {
+      setShowProjectPicker((v) => !v);
       return;
     }
-    setAttachedProject({
-      projectId: activeProject.id,
-      title: activeProject.title,
-      finalRenderUrl: activeProject.finalRenderUrl,
-      sourceUrlPath: activeProject.sourceUrlPath,
-      complianceScore: compliance?.score,
-      outputLanguage: activeProject.outputLanguage,
-      niche: activeProject.niche,
-      tone: activeProject.tone,
-      targetFormat: activeProject.targetFormat,
-      subtitlePreset: activeProject.proRender?.subtitlePreset,
-      hookSample: activeProject.scenes?.[0]?.narration,
-    });
-    notify(`Đã đính kèm "${activeProject.title}" vào bài viết!`, 'success');
+    const target = activeProject || projects[0];
+    if (!target) {
+      notify('Bạn chưa có dự án Studio nào — hãy tạo ở tab Studio để chia sẻ video nhé!', 'error');
+      return;
+    }
+    attachSpecificProject(target);
   }
 
   async function handleAiDraft() {
@@ -195,6 +206,43 @@ export function PostComposer() {
             placeholder="VD: Hook 2.5s + Cap 5.2s/cảnh + Sub Viral Bold + BGM -14 LUFS..."
             className="apple-input w-full px-3 py-2 text-xs"
           />
+        </div>
+      )}
+
+      {/* Attached Project Picker when multiple Studio projects exist */}
+      {showProjectPicker && projects.length > 0 && (
+        <div className="apple-inset p-3 space-y-2 border border-[var(--accent-blue)]/30">
+          <div className="flex items-center justify-between text-[11px] font-bold text-[var(--accent-blue)]">
+            <span>Chọn Video / Dự Án Studio để đính kèm cho mọi người xem:</span>
+            <button
+              type="button"
+              onClick={() => setShowProjectPicker(false)}
+              className="text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
+            {projects.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => attachSpecificProject(p)}
+                className="p-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--accent-blue-soft)] border border-[var(--border-hairline)] text-left flex items-center justify-between gap-2"
+              >
+                <span className="text-xs font-semibold truncate">{p.title}</span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                    p.finalRenderUrl
+                      ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
+                      : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {p.finalRenderUrl ? 'Đã Xuất MP4' : 'Clip Gốc'}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

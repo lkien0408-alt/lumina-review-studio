@@ -173,6 +173,9 @@ const SCHEMA_STATEMENTS: string[] = [
     sender_avatar TEXT NOT NULL,
     sender_color TEXT NOT NULL,
     content TEXT NOT NULL,
+    media_url TEXT,
+    media_type TEXT,
+    media_name TEXT,
     created_at TEXT NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS projects (
@@ -441,6 +444,9 @@ export async function initDatabase(): Promise<void> {
       for (const stmt of SCHEMA_STATEMENTS) {
         await pool.query(stmt);
       }
+      await pool.query('ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS media_url TEXT');
+      await pool.query('ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS media_type TEXT');
+      await pool.query('ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS media_name TEXT');
       console.log('[DB] Connected to PostgreSQL database (14 tables ready)');
     } else {
       const dbFile = getDbPath();
@@ -456,6 +462,13 @@ export async function initDatabase(): Promise<void> {
       activeDialect = 'sqlite';
       for (const stmt of SCHEMA_STATEMENTS) {
         db.exec(stmt);
+      }
+      const msgCols = db.prepare('PRAGMA table_info(community_messages)').all() as Array<{ name: string }>;
+      const existingCols = new Set(msgCols.map((c) => c.name));
+      for (const col of ['media_url', 'media_type', 'media_name']) {
+        if (!existingCols.has(col)) {
+          db.exec(`ALTER TABLE community_messages ADD COLUMN ${col} TEXT`);
+        }
       }
       console.log(`[DB] Connected to SQLite 3 (WAL) at ${dbFile} (14 tables ready)`);
     }

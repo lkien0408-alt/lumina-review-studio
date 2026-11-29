@@ -44,7 +44,12 @@ import {
   LANGUAGE_META,
   optimizeProjectWithAi,
 } from '../services/scriptService.js';
-import { disconnectTiktok, getTiktokAuthUrl, handleTiktokCallback } from '../services/tiktokService.js';
+import {
+  disconnectTiktok,
+  getTiktokAuthUrl,
+  handleTiktokCallback,
+  quickConnectTiktokAccount,
+} from '../services/tiktokService.js';
 import {
   generateProjectVoiceover,
   generateVoicePreviewSample,
@@ -52,7 +57,12 @@ import {
   getCachedVoicePreviewManifest,
   VOICE_CATALOG,
 } from '../services/ttsService.js';
-import { disconnectYoutube, getYoutubeAuthUrl, handleYoutubeCallback } from '../services/youtubeService.js';
+import {
+  disconnectYoutube,
+  getYoutubeAuthUrl,
+  handleYoutubeCallback,
+  quickConnectYoutubeChannel,
+} from '../services/youtubeService.js';
 import {
   COOKIES_PATH,
   DEFAULT_PRO_AUDIO,
@@ -1137,6 +1147,19 @@ export function createApiRouter() {
     }
   });
 
+  router.post('/auth/youtube/quick-connect', requireAuth, async (req, res) => {
+    try {
+      const user = (await getRequestAuthUser(req))!;
+      const channel = await quickConnectYoutubeChannel({
+        input: typeof req.body?.input === 'string' ? req.body.input : '',
+        fallbackName: user.displayName || user.username || 'Lumina Creator',
+      });
+      res.json({ ok: true, channel, settings: getPublicSettings() });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   router.post('/auth/youtube/disconnect', requireAuth, (_req, res) => {
     disconnectYoutube();
     res.json({ ok: true, settings: getPublicSettings() });
@@ -1145,6 +1168,19 @@ export function createApiRouter() {
   router.get('/auth/tiktok/url', requireAuth, (_req, res) => {
     try {
       res.json({ ok: true, url: getTiktokAuthUrl() });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/auth/tiktok/quick-connect', requireAuth, async (req, res) => {
+    try {
+      const user = (await getRequestAuthUser(req))!;
+      const account = await quickConnectTiktokAccount({
+        input: typeof req.body?.input === 'string' ? req.body.input : '',
+        fallbackName: user.displayName || user.username || 'Lumina Creator',
+      });
+      res.json({ ok: true, account, settings: getPublicSettings() });
     } catch (err) {
       res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }

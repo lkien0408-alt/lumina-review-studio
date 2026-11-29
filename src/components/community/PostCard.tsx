@@ -1,10 +1,12 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bookmark,
   Check,
   Copy,
   Lightbulb,
+  Maximize2,
   MessageCircle,
   Phone,
   Pin,
@@ -13,6 +15,7 @@ import {
   ThumbsUp,
   Trash2,
   Video,
+  X,
   Zap,
 } from 'lucide-react';
 import { useCommunity } from '../../context/CommunityContext';
@@ -54,6 +57,7 @@ export function PostCard({ post }: { post: CommunityPost }) {
   const [replyTo, setReplyTo] = useState<CommunityComment | null>(null);
   const [copiedFormula, setCopiedFormula] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
+  const [lightboxVideo, setLightboxVideo] = useState<{ url: string; title: string } | null>(null);
 
   const topicInfo = COMMUNITY_TOPICS.find((t) => t.id === post.topic);
   const isAuthorSelf = post.authorId === profile.userId;
@@ -275,11 +279,38 @@ export function PostCard({ post }: { post: CommunityPost }) {
 
       {/* Uploaded Photo / Video */}
       {post.mediaUrl && (
-        <div className="rounded-2xl overflow-hidden bg-black/90 max-h-[380px] flex items-center justify-center border border-[var(--border-hairline)]">
+        <div className="rounded-2xl overflow-hidden bg-black border border-[var(--border-hairline)]">
           {post.mediaType === 'video' ? (
-            <video src={post.mediaUrl} controls className="max-h-[380px] w-full object-contain" />
+            <>
+              <div className="px-3.5 py-2 bg-slate-900/95 border-b border-white/10 flex items-center justify-between gap-2 text-white">
+                <span className="text-[11px] font-semibold flex items-center gap-1.5 truncate">
+                  <Video className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>Video chia sẻ từ {post.authorName}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxVideo({
+                      url: post.mediaUrl!,
+                      title: `Video của ${post.authorName}`,
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[10.5px] font-semibold flex items-center gap-1 shrink-0"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>Phóng to HD</span>
+                </button>
+              </div>
+              <video
+                src={post.mediaUrl}
+                controls
+                playsInline
+                preload="metadata"
+                className="max-h-[390px] w-full bg-black object-contain"
+              />
+            </>
           ) : (
-            <img src={post.mediaUrl} alt="Media bài viết" className="max-h-[380px] w-full object-contain" />
+            <img src={post.mediaUrl} alt="Media bài viết" className="max-h-[380px] w-full object-contain mx-auto" />
           )}
         </div>
       )}
@@ -334,13 +365,41 @@ export function PostCard({ post }: { post: CommunityPost }) {
             </p>
           )}
 
-          {post.attachedProject.finalRenderUrl && (
-            <video
-              src={post.attachedProject.finalRenderUrl}
-              controls
-              className="w-full max-h-72 rounded-xl bg-black object-contain"
-            />
-          )}
+          {(() => {
+            const embedVideoUrl = post.attachedProject?.finalRenderUrl || post.attachedProject?.sourceUrlPath;
+            if (!embedVideoUrl || embedVideoUrl === post.mediaUrl) return null;
+            const isRendered = Boolean(post.attachedProject?.finalRenderUrl);
+            return (
+              <div className="rounded-xl overflow-hidden bg-black border border-white/10">
+                <div className="px-3 py-1.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold flex items-center gap-1.5 truncate">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                    <span>{isRendered ? 'Thành Phẩm Đã Dựng • Lumina Studio' : 'Video Nguồn Đính Kèm'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxVideo({
+                        url: embedVideoUrl,
+                        title: post.attachedProject?.title || 'Video Studio',
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-[10px] font-semibold flex items-center gap-1 shrink-0"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span>Phóng to HD</span>
+                  </button>
+                </div>
+                <video
+                  src={embedVideoUrl}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="w-full max-h-80 bg-black object-contain"
+                />
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -582,6 +641,39 @@ export function PostCard({ post }: { post: CommunityPost }) {
           </div>
         </div>
       )}
+
+      {/* HD Video Lightbox Portal */}
+      {lightboxVideo &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[90] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+            onClick={() => setLightboxVideo(null)}
+          >
+            <div
+              className="w-full max-w-4xl bg-slate-950 rounded-2xl border border-white/15 overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between text-white">
+                <span className="text-xs font-bold truncate">{lightboxVideo.title}</span>
+                <button
+                  type="button"
+                  onClick={() => setLightboxVideo(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <video
+                src={lightboxVideo.url}
+                controls
+                autoPlay
+                playsInline
+                className="w-full max-h-[78vh] bg-black object-contain"
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
     </motion.article>
   );
 }

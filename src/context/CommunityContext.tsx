@@ -162,7 +162,11 @@ interface CommunityContextValue {
   typingByChannel: Record<string, string | null>;
   unreadByChannel: Record<string, number>;
   knownUsers: Record<string, CommunityProfile>;
-  sendChatMessage: (channelId: string, content: string) => void;
+  sendChatMessage: (
+    channelId: string,
+    content: string,
+    media?: { mediaUrl: string; mediaType: 'image' | 'video' | 'audio'; mediaName?: string },
+  ) => void;
   sendTyping: (channelId: string, isTyping: boolean) => void;
 
   // 1-to-1 WebRTC Calling
@@ -871,6 +875,30 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           return;
         }
 
+        if (type === 'live:pause-state') {
+          const streamId = String(msg.streamId || '');
+          const paused = Boolean(msg.paused);
+          const reason = typeof msg.reason === 'string' ? msg.reason : undefined;
+          setLiveStreams((prev) =>
+            prev.map((s) => (s.id === streamId ? { ...s, isPaused: paused, pauseReason: reason } : s)),
+          );
+          if (hostingLiveRef.current?.id === streamId) {
+            hostingLiveRef.current = { ...hostingLiveRef.current, isPaused: paused, pauseReason: reason };
+            setHostingLive(hostingLiveRef.current);
+          }
+          if (watchingLiveRef.current?.id === streamId) {
+            watchingLiveRef.current = { ...watchingLiveRef.current, isPaused: paused, pauseReason: reason };
+            setWatchingLive(watchingLiveRef.current);
+            notify(
+              paused
+                ? 'Người phát đang tạm dừng (rời tab) — tự ngắt sau 20 giây nếu không quay lại.'
+                : 'Người phát đã quay lại phiên Livestream!',
+              paused ? 'error' : 'success',
+            );
+          }
+          return;
+        }
+
         if (type === 'live:viewer-joined') {
           const streamId = String(msg.streamId || '');
           const viewerSocketId = String(msg.viewerSocketId || '');
@@ -1443,15 +1471,26 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const sendChatMessage = useCallback(
-    async (channelId: string, content: string) => {
+    async (
+      channelId: string,
+      content: string,
+      media?: { mediaUrl: string; mediaType: 'image' | 'video' | 'audio'; mediaName?: string },
+    ) => {
       const clean = content.trim();
-      if (!clean) return;
+      if (!clean && !media?.mediaUrl) return;
       const ready = await ensureWsReady();
       if (!ready) {
         notify('Chưa kết nối được máy chủ Chat Realtime, vui lòng thử lại.', 'error');
         return;
       }
-      sendWs({ type: 'chat:send', channelId, content: clean });
+      sendWs({
+        type: 'chat:send',
+        channelId,
+        content: clean,
+        mediaUrl: media?.mediaUrl,
+        mediaType: media?.mediaType,
+        mediaName: media?.mediaName,
+      });
     },
     [ensureWsReady, sendWs, notify],
   );
@@ -2139,6 +2178,78 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     }, msLeft);
     return () => window.clearTimeout(timer);
   }, [activeRoom?.endsAt, leaveGroupRoom, notify]);
+
+  // Immediate cleanup on browser close/refresh + Live pause notification when host switches tabs
+  useEffect(() => {
+    let beaconFiredForCurrent = false;
+
+    const handleExit = () => {
+      const liveHost = hostingLiveRef.current;
+      const liveWatch = watchingLiveRef.current;
+      const callNow = activeCallRef.current;
+      const roomNow = activeRoomRef.current;
+      if (!liveHost && !liveWatch && !callNow && !roomNow) return;
+
+      const reason = 'Người phát đã thoát trình duyệt — phiên đã kết thúc.';
+      try {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          if (liveHost) wsRef.current.send(JSON.stringify({ type: 'live:end', streamId: liveHost.id }));
+          if (callNow) wsRef.current.send(JSON.stringify({ type: 'call:end', callId: callNow.callId, reason }));
+          if (roomNow) wsRef.current.send(JSON.stringify({ type: 'room:leave', roomId: roomNow.id }));
+          if (liveWatch) wsRef.current.send(JSON.stringify({ type: 'live:leave', streamId: liveWatch.id }));
+        }
+      } catch {
+        // ignore synchronous close write failures
+      }
+
+      if (!beaconFiredForCurrent && typeof navigator.sendBeacon === 'function') {
+        beaconFiredForCurrent = true;
+        try {
+          const payload = JSON.stringify({
+            socketId: socketIdRef.current || undefined,
+            userId: profileRef.current.userId,
+            streamId: liveHost?.id,
+            callId: callNow?.callId,
+            roomId: roomNow?.id,
+            reason,
+          });
+          navigator.sendBeacon(
+            '/api/community/realtime/beacon-leave',
+            new Blob([payload], { type: 'application/json' }),
+          );
+        } catch {
+          // ignore beacon serialization failure
+        }
+      }
+    };
+
+    const handlePageShow = () => {
+      beaconFiredForCurrent = false;
+    };
+
+    const handleVisibility = () => {
+      const host = hostingLiveRef.current;
+      if (!host) return;
+      const hidden = Boolean(document.hidden);
+      sendWs({
+        type: 'live:pause-state',
+        streamId: host.id,
+        paused: hidden,
+        reason: hidden ? 'Người phát đang tạm rời tab trình duyệt...' : '',
+      });
+    };
+
+    window.addEventListener('pagehide', handleExit);
+    window.addEventListener('beforeunload', handleExit);
+    window.addEventListener('pageshow', handlePageShow);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', handleExit);
+      window.removeEventListener('beforeunload', handleExit);
+      window.removeEventListener('pageshow', handlePageShow);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [sendWs]);
 
   const value: CommunityContextValue = {
     profile,

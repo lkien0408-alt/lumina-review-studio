@@ -82,6 +82,9 @@ export interface CommunityMessage {
   senderAvatar: string;
   senderColor: string;
   content: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video' | 'audio';
+  mediaName?: string;
   createdAt: string;
 }
 
@@ -111,6 +114,9 @@ export interface LiveStreamSession {
   startedAt: string;
   endsAt?: string;
   maxDurationSec?: number;
+  isPaused?: boolean;
+  pausedAt?: string;
+  pauseReason?: string;
   recentMessages: LiveChatMessage[];
 }
 

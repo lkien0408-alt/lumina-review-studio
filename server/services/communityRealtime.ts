@@ -43,6 +43,7 @@ const CALL_RING_TIMEOUT_MS = 45_000;
 const MAX_CALL_DURATION_MS = 60_000; // Strict 1 minute cap per voice/video call
 const MAX_ROOM_DURATION_MS = 60_000; // Strict 1 minute cap per group call room
 const MAX_LIVE_DURATION_MS = 120_000; // Strict 2 minute cap per livestream
+const LIVE_PAUSE_AUTO_END_MS = 20_000; // Auto-end live if host stays away/hidden >20s
 const ALLOWED_TOPICS: CommunityPostTopic[] = ['ypp', 'script', 'editing', 'showcase', 'qa'];
 
 const clients = new Map<string, ClientConn>();
@@ -51,6 +52,7 @@ const groupRooms = new Map<string, GroupCallRoom>();
 const callRingTimers = new Map<string, NodeJS.Timeout>();
 const callDurationTimers = new Map<string, NodeJS.Timeout>();
 const liveDurationTimers = new Map<string, NodeJS.Timeout>();
+const livePauseTimers = new Map<string, NodeJS.Timeout>();
 const roomDurationTimers = new Map<string, NodeJS.Timeout>();
 
 function clearMapTimer(map: Map<string, NodeJS.Timeout>, id?: string): void {
@@ -320,6 +322,7 @@ function cleanupHostStream(
   if (!conn.hostingLiveId) return;
   const streamId = conn.hostingLiveId;
   clearMapTimer(liveDurationTimers, streamId);
+  clearMapTimer(livePauseTimers, streamId);
   conn.hostingLiveId = undefined;
   conn.status = computeStatus(conn);
   const reason = reasonOverride || 'Người phát đã kết thúc phiên livestream.';
@@ -342,7 +345,7 @@ function cleanupHostStream(
       }
     }
     liveStreams.delete(streamId);
-    broadcastLiveList();
+    broadcastLiveList(true);
   }
 }
 
@@ -426,7 +429,13 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
   if (type === 'chat:send') {
     const channelId = String(rawMsg.channelId || '').trim();
     const content = String(rawMsg.content || '').trim();
-    if (!channelId || !content) return;
+    const mediaUrl = typeof rawMsg.mediaUrl === 'string' ? rawMsg.mediaUrl.trim() : '';
+    const mediaType =
+      rawMsg.mediaType === 'audio' || rawMsg.mediaType === 'video' || rawMsg.mediaType === 'image'
+        ? rawMsg.mediaType
+        : undefined;
+    const mediaName = typeof rawMsg.mediaName === 'string' ? rawMsg.mediaName.trim() : undefined;
+    if (!channelId || (!content && !mediaUrl)) return;
     const savedMsg: CommunityMessage = await appendChannelMessage({
       channelId,
       senderId: conn.profile.userId,
@@ -434,24 +443,29 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
       senderAvatar: conn.profile.avatarEmoji,
       senderColor: conn.profile.avatarColor,
       content,
+      mediaUrl: mediaUrl || undefined,
+      mediaType,
+      mediaName,
     });
     sendToChannelParticipants(channelId, { type: 'chat:message', message: savedMsg });
 
     // Trigger natural community bot response in public channels & bot DMs
-    onRealUserChatMessage(channelId, savedMsg, {
-      emitTyping: (ch, bot, isTyping) => {
-        sendToChannelParticipants(ch, {
-          type: 'chat:typing',
-          channelId: ch,
-          userId: bot.userId,
-          displayName: bot.displayName,
-          isTyping,
-        });
-      },
-      emitMessage: (ch, botMsg) => {
-        sendToChannelParticipants(ch, { type: 'chat:message', message: botMsg });
-      },
-    });
+    if (content) {
+      onRealUserChatMessage(channelId, savedMsg, {
+        emitTyping: (ch, bot, isTyping) => {
+          sendToChannelParticipants(ch, {
+            type: 'chat:typing',
+            channelId: ch,
+            userId: bot.userId,
+            displayName: bot.displayName,
+            isTyping,
+          });
+        },
+        emitMessage: (ch, botMsg) => {
+          sendToChannelParticipants(ch, { type: 'chat:message', message: botMsg });
+        },
+      });
+    }
     return;
   }
 
@@ -734,6 +748,41 @@ async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unkn
       broadcastToLiveStream(streamId, { type: 'live:source-updated', streamId, sourceMode: mode });
       broadcastLiveList();
     }
+    return;
+  }
+
+  if (type === 'live:pause-state') {
+    const streamId = String(rawMsg.streamId || conn.hostingLiveId || '');
+    const entry = liveStreams.get(streamId);
+    if (!entry || entry.session.hostSocketId !== conn.socketId) return;
+    const paused = Boolean(rawMsg.paused);
+    const reason = paused
+      ? String(rawMsg.reason || 'Người phát đang tạm rời tab trình duyệt...')
+      : '';
+    entry.session.isPaused = paused;
+    entry.session.pausedAt = paused ? new Date().toISOString() : undefined;
+    entry.session.pauseReason = paused ? reason : undefined;
+
+    clearMapTimer(livePauseTimers, streamId);
+    if (paused) {
+      livePauseTimers.set(
+        streamId,
+        setTimeout(() => {
+          const current = liveStreams.get(streamId);
+          if (current?.session.isPaused && conn.hostingLiveId === streamId) {
+            cleanupHostStream(
+              conn,
+              'Người phát đã tạm dừng quá 20 giây — phiên livestream tự động kết thúc.',
+              true,
+            );
+            broadcastPresence(true);
+          }
+        }, LIVE_PAUSE_AUTO_END_MS),
+      );
+    }
+
+    broadcastToLiveStream(streamId, { type: 'live:pause-state', streamId, paused, reason });
+    broadcastLiveList(true);
     return;
   }
 
@@ -1073,13 +1122,13 @@ export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServe
     });
 
     ws.on('close', () => {
-      cleanupCallForClient(conn, 'Đối tác vừa mất kết nối.');
-      cleanupHostStream(conn);
+      cleanupCallForClient(conn, 'Đối tác đã thoát trình duyệt hoặc mất kết nối.');
+      cleanupHostStream(conn, 'Người phát đã thoát trình duyệt hoặc mất kết nối — phiên livestream đã kết thúc.');
       cleanupViewerFromStream(conn);
       leaveCurrentRoom(conn);
       clients.delete(socketId);
       if (conn.profile) {
-        broadcastPresence();
+        broadcastPresence(true);
       }
     });
   });
@@ -1105,4 +1154,94 @@ export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServe
   });
 
   return wss;
+}
+
+export function handleBeaconDisconnect(input: {
+  socketId?: string;
+  userId?: string;
+  streamId?: string;
+  callId?: string;
+  roomId?: string;
+  reason?: string;
+}): { cleaned: boolean } {
+  const candidates: ClientConn[] = [];
+  if (input.socketId) {
+    const exact = clients.get(String(input.socketId));
+    if (exact) candidates.push(exact);
+  }
+  if (candidates.length === 0) {
+    for (const conn of clients.values()) {
+      const matchStream = input.streamId && conn.hostingLiveId === input.streamId;
+      const matchCall = input.callId && conn.activeCallId === input.callId;
+      const matchRoom = input.roomId && conn.activeRoomId === input.roomId;
+      const matchUser =
+        input.userId &&
+        conn.profile?.userId === input.userId &&
+        Boolean(conn.hostingLiveId || conn.activeCallId || conn.activeRoomId || conn.watchingLiveId);
+      if (matchStream || matchCall || matchRoom || matchUser) {
+        candidates.push(conn);
+      }
+    }
+  }
+
+  let cleaned = false;
+  for (const conn of candidates) {
+    cleaned = true;
+    cleanupCallForClient(
+      conn,
+      input.reason || 'Đối tác đã đóng trình duyệt — cuộc gọi đã kết thúc.',
+      false,
+    );
+    cleanupHostStream(
+      conn,
+      input.reason || 'Người phát đã thoát trình duyệt — phiên livestream đã kết thúc.',
+      false,
+    );
+    cleanupViewerFromStream(conn);
+    leaveCurrentRoom(conn);
+    clients.delete(conn.socketId);
+    try {
+      conn.ws.terminate();
+    } catch {
+      // ignore
+    }
+  }
+
+  // Defensive cleanup if stream still lingered by streamId
+  if (!cleaned && input.streamId && liveStreams.has(input.streamId)) {
+    const entry = liveStreams.get(input.streamId)!;
+    const hostConn = clients.get(entry.session.hostSocketId);
+    if (hostConn) {
+      cleanupHostStream(
+        hostConn,
+        input.reason || 'Người phát đã thoát trình duyệt — phiên livestream đã kết thúc.',
+        false,
+      );
+      cleaned = true;
+    } else {
+      clearMapTimer(liveDurationTimers, input.streamId);
+      clearMapTimer(livePauseTimers, input.streamId);
+      for (const vSid of entry.viewerSockets) {
+        const vConn = clients.get(vSid);
+        if (vConn) {
+          vConn.watchingLiveId = undefined;
+          safeSend(vConn.ws, {
+            type: 'live:ended',
+            streamId: input.streamId,
+            reason: input.reason || 'Người phát đã thoát trình duyệt — phiên livestream đã kết thúc.',
+          });
+        }
+      }
+      liveStreams.delete(input.streamId);
+      broadcastLiveList(true);
+      cleaned = true;
+    }
+  }
+
+  if (cleaned) {
+    broadcastPresence(true);
+    broadcastLiveList(true);
+    broadcastRoomsList(true);
+  }
+  return { cleaned };
 }

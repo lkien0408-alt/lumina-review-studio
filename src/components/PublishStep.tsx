@@ -27,6 +27,7 @@ export function PublishStep() {
   const {
     activeProject: project,
     settings,
+    setSettings,
     updateProjectState,
     setSettingsOpen,
     notify,
@@ -48,6 +49,9 @@ export function PublishStep() {
   const [jobs, setJobs] = useState<PublishJob[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [generatingSeo, setGeneratingSeo] = useState(false);
+  const [connectingPlat, setConnectingPlat] = useState<'youtube' | 'tiktok' | null>(null);
+  const [ytHandleDraft, setYtHandleDraft] = useState('');
+  const [ttHandleDraft, setTtHandleDraft] = useState('');
 
   const projectSync = `${project.id}:${project.updatedAt}`;
   const [lastSync, setLastSync] = useState(projectSync);
@@ -142,6 +146,52 @@ export function PublishStep() {
       notify(err instanceof Error ? err.message : 'Lỗi đăng video', 'error');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleOneClickConnect(plat: 'youtube' | 'tiktok') {
+    if (plat === 'youtube' && settings?.youtubeConfigured) {
+      try {
+        const res = await api.getYoutubeAuthUrl();
+        window.open(res.url, 'youtube-oauth', 'width=560,height=700');
+        return;
+      } catch {
+        // fall through to quick link
+      }
+    }
+    if (plat === 'tiktok' && settings?.tiktokConfigured) {
+      try {
+        const res = await api.getTiktokAuthUrl();
+        window.open(res.url, 'tiktok-oauth', 'width=560,height=700');
+        return;
+      } catch {
+        // fall through to quick link
+      }
+    }
+
+    setConnectingPlat(plat);
+    try {
+      if (plat === 'youtube') {
+        const res = await api.quickConnectYoutube(ytHandleDraft);
+        setSettings(res.settings);
+        setYtHandleDraft('');
+        notify(
+          `Đã tự động kết nối YouTube: ${res.settings.youtubeChannel?.channelTitle || 'YouTube'}!`,
+          'success',
+        );
+      } else {
+        const res = await api.quickConnectTiktok(ttHandleDraft);
+        setSettings(res.settings);
+        setTtHandleDraft('');
+        notify(
+          `Đã tự động kết nối TikTok: ${res.settings.tiktokAccount?.displayName || 'TikTok'}!`,
+          'success',
+        );
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Không kết nối được kênh', 'error');
+    } finally {
+      setConnectingPlat(null);
     }
   }
 
@@ -373,73 +423,133 @@ export function PublishStep() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="apple-inset p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-red-500/15 text-red-500 flex items-center justify-center shrink-0">
-                <Youtube className="w-5 h-5" />
+          <div className="apple-inset p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-red-500/15 text-red-500 flex items-center justify-center shrink-0">
+                  <Youtube className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold truncate">
+                    {settings?.youtubeConnected
+                      ? settings.youtubeChannel?.channelTitle || 'YouTube Đã Kết Nối'
+                      : 'Kênh YouTube Shorts / Video'}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                    {settings?.youtubeConnected
+                      ? `${settings.youtubeChannel?.channelHandle || 'Sẵn sàng'} • ${
+                          settings.youtubeChannel?.connectionMode === 'oauth'
+                            ? 'OAuth Tự Động'
+                            : 'Liên kết 1-Chạm'
+                        }`
+                      : 'Bấm Kết nối 1-Chạm để lấy kênh tự động'}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold truncate">
-                  {settings?.youtubeConnected
-                    ? settings.youtubeChannel?.channelTitle || 'YouTube Đã Kết Nối'
-                    : 'YouTube Data API v3'}
-                </p>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  {settings?.youtubeConnected
-                    ? 'Sẵn sàng upload & hẹn giờ publishAt'
-                    : settings?.youtubeConfigured
-                      ? 'Đã có Client ID — Bấm kết nối'
-                      : 'Chưa gắn OAuth Client'}
-                </p>
-              </div>
+              {settings?.youtubeConnected ? (
+                <a
+                  href="https://studio.youtube.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => {
+                    const seoCopy = `${seo.youtubeTitle}\n\n${seo.youtubeDescription}\n\n${seo.youtubeTags.join(', ')}`;
+                    navigator.clipboard?.writeText(seoCopy).catch(() => {});
+                    notify('Đã copy SEO YouTube & mở YouTube Studio!', 'success');
+                  }}
+                  className="apple-btn-secondary px-2.5 py-1.5 text-[11px] flex items-center gap-1 shrink-0"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Studio</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={connectingPlat === 'youtube'}
+                  onClick={() => handleOneClickConnect('youtube')}
+                  className="apple-btn-primary px-3 py-1.5 text-xs flex items-center gap-1 shrink-0"
+                >
+                  {connectingPlat === 'youtube' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  <span>Kết nối</span>
+                </button>
+              )}
             </div>
-            {settings?.youtubeConnected ? (
-              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[var(--accent-green-soft)] text-[var(--accent-green)] shrink-0">
-                Đã kết nối
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                className="apple-btn-secondary px-3 py-1.5 text-xs shrink-0"
-              >
-                Kết nối
-              </button>
+            {!settings?.youtubeConnected && (
+              <input
+                type="text"
+                value={ytHandleDraft}
+                onChange={(e) => setYtHandleDraft(e.target.value)}
+                placeholder="@tenkenh hoặc link kênh (tuỳ chọn)"
+                className="apple-input w-full px-2.5 py-1.5 text-[11px]"
+              />
             )}
           </div>
 
-          <div className="apple-inset p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-cyan-500/15 text-cyan-500 flex items-center justify-center shrink-0">
-                <Share2 className="w-5 h-5" />
+          <div className="apple-inset p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-cyan-500/15 text-cyan-500 flex items-center justify-center shrink-0">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold truncate">
+                    {settings?.tiktokConnected
+                      ? settings.tiktokAccount?.displayName || 'TikTok Đã Kết Nối'
+                      : 'Tài khoản TikTok Creator'}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                    {settings?.tiktokConnected
+                      ? `${settings.tiktokAccount?.handle || 'Sẵn sàng'} • ${
+                          settings.tiktokAccount?.connectionMode === 'oauth'
+                            ? 'OAuth Tự Động'
+                            : 'Liên kết 1-Chạm'
+                        }`
+                      : 'Bấm Kết nối 1-Chạm để lấy kênh tự động'}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold truncate">
-                  {settings?.tiktokConnected
-                    ? settings.tiktokAccount?.displayName || 'TikTok Đã Kết Nối'
-                    : 'TikTok Content Posting API'}
-                </p>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  {settings?.tiktokConnected
-                    ? 'Sẵn sàng đẩy Nháp / Đăng trực tiếp'
-                    : settings?.tiktokConfigured
-                      ? 'Đã có Client Key — Bấm kết nối'
-                      : 'Chưa gắn TikTok API Key'}
-                </p>
-              </div>
+              {settings?.tiktokConnected ? (
+                <a
+                  href="https://www.tiktok.com/creator-center/upload"
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => {
+                    const ttCopy = `${seo.tiktokCaption} ${seo.tiktokHashtags.join(' ')}`;
+                    navigator.clipboard?.writeText(ttCopy).catch(() => {});
+                    notify('Đã copy Caption + Hashtag & mở TikTok Upload!', 'success');
+                  }}
+                  className="apple-btn-secondary px-2.5 py-1.5 text-[11px] flex items-center gap-1 shrink-0"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Upload</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={connectingPlat === 'tiktok'}
+                  onClick={() => handleOneClickConnect('tiktok')}
+                  className="apple-btn-primary px-3 py-1.5 text-xs flex items-center gap-1 shrink-0"
+                >
+                  {connectingPlat === 'tiktok' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  <span>Kết nối</span>
+                </button>
+              )}
             </div>
-            {settings?.tiktokConnected ? (
-              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[var(--accent-green-soft)] text-[var(--accent-green)] shrink-0">
-                Đã kết nối
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                className="apple-btn-secondary px-3 py-1.5 text-xs shrink-0"
-              >
-                Kết nối
-              </button>
+            {!settings?.tiktokConnected && (
+              <input
+                type="text"
+                value={ttHandleDraft}
+                onChange={(e) => setTtHandleDraft(e.target.value)}
+                placeholder="@id_tiktok hoặc link kênh (tuỳ chọn)"
+                className="apple-input w-full px-2.5 py-1.5 text-[11px]"
+              />
             )}
           </div>
         </div>

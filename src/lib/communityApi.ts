@@ -195,10 +195,12 @@ export const communityApi = {
   uploadMedia: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return requestCommunityJson<{ ok: boolean; url: string; mediaType: 'image' | 'video' }>(
-      '/api/community/upload',
-      { method: 'POST', body: form },
-    );
+    return requestCommunityJson<{
+      ok: boolean;
+      url: string;
+      mediaType: 'image' | 'video' | 'audio';
+      fileName?: string;
+    }>('/api/community/upload', { method: 'POST', body: form });
   },
 
   generateAiDraft: (body: {

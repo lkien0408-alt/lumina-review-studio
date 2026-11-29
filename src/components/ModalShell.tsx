@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { SPRING_SNAPPY } from './MotionPrimitives';
 
@@ -19,10 +20,10 @@ interface ModalShellProps {
 export function ModalShell({
   open,
   onClose,
-  zIndexClass = 'z-50',
+  zIndexClass = 'z-[60]',
   children,
 }: ModalShellProps) {
-  return (
+  const modalTree = (
     <AnimatePresence>
       {open && (
         <motion.div
@@ -47,4 +48,9 @@ export function ModalShell({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalTree, document.body);
+  }
+  return modalTree;
 }

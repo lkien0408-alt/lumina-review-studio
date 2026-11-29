@@ -557,6 +557,20 @@ export function LiveStreamStage() {
                     </div>
                   )}
 
+                  {/* Host Tab-Switch Pause Overlay */}
+                  {activeSession.isPaused && (
+                    <div className="absolute inset-0 z-20 bg-slate-950/75 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+                      <div className="px-4 py-2 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 text-xs font-bold flex items-center gap-2 animate-pulse mb-2.5">
+                        <span>⏸</span>
+                        <span>Người phát đang tạm dừng (chuyển tab)</span>
+                      </div>
+                      <p className="text-xs text-white/80 max-w-sm leading-relaxed">
+                        {activeSession.pauseReason ||
+                          'Host vừa chuyển khỏi tab trình duyệt. Phiên sẽ tự động kết thúc sau 20 giây nếu người phát không quay lại.'}
+                      </p>
+                    </div>
+                  )}
+
                   {/* Floating Emoji Reaction Particles */}
                   <div className="pointer-events-none absolute inset-0 overflow-hidden">
                     <AnimatePresence>

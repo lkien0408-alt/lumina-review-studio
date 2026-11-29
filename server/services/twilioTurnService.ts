@@ -77,7 +77,10 @@ export async function resolveCostOptimizedIceServers(): Promise<ResolvedIceConfi
 
   const credFingerprint = `${sid}:${Boolean(authToken)}:${apiKeySid}:${meteredKey}`;
   const now = Date.now();
-  if (cachedConfig && cachedCredKey === credFingerprint && now - cachedAtMs < CACHE_TTL_MS) {
+  const hasTwilioCreds = Boolean(sid && ((authToken) || (apiKeySid && apiKeySecret)));
+  const activeCacheTtl =
+    cachedConfig && cachedConfig.provider !== 'twilio' && hasTwilioCreds ? 60_000 : CACHE_TTL_MS;
+  if (cachedConfig && cachedCredKey === credFingerprint && now - cachedAtMs < activeCacheTtl) {
     return cachedConfig;
   }
 
@@ -93,56 +96,60 @@ export async function resolveCostOptimizedIceServers(): Promise<ResolvedIceConfi
       const basicPass = sid && authToken ? authToken : sid && apiKeySid && apiKeySecret ? apiKeySecret : '';
 
       if (sid && basicUser && basicPass) {
-        const body = new URLSearchParams({ Ttl: '3600' });
-        const basicAuth = Buffer.from(`${basicUser}:${basicPass}`).toString('base64');
-        const resp = await fetch(
-          `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Tokens.json`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Basic ${basicAuth}`,
-              'Content-Type': 'application/x-www-form-urlencoded',
+        try {
+          const body = new URLSearchParams({ Ttl: '3600' });
+          const basicAuth = Buffer.from(`${basicUser}:${basicPass}`).toString('base64');
+          const resp = await fetch(
+            `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Tokens.json`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Basic ${basicAuth}`,
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+              body: body.toString(),
+              signal: AbortSignal.timeout(7500),
             },
-            body: body.toString(),
-            signal: AbortSignal.timeout(4500),
-          },
-        );
+          );
 
-        if (resp.ok) {
-          const data = (await resp.json()) as {
-            ttl?: string | number;
-            ice_servers?: Array<{ url?: string; urls?: string | string[]; username?: string; credential?: string }>;
-          };
-          const twilioServers: IceServerEntry[] = [];
-          for (const entry of data.ice_servers || []) {
-            const urls = entry.urls || entry.url;
-            if (!urls) continue;
-            // Skip duplicate bare stun entries if covered by FREE_STUN_SERVERS, keep all turn/turns relays
-            if (typeof urls === 'string' && urls.startsWith('stun:')) continue;
-            twilioServers.push({
-              urls,
-              ...(entry.username ? { username: entry.username } : {}),
-              ...(entry.credential ? { credential: entry.credential } : {}),
-            });
-          }
-
-          if (twilioServers.length > 0) {
-            const ttlSec = Math.max(600, Math.min(86400, Number(data.ttl) || 3600));
-            const resolved: ResolvedIceConfig = {
-              provider: 'twilio',
-              ttlSec,
-              expiresAt: new Date(Date.now() + 40 * 60 * 1000).toISOString(),
-              iceServers: [...FREE_STUN_SERVERS, ...twilioServers],
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              ttl?: string | number;
+              ice_servers?: Array<{ url?: string; urls?: string | string[]; username?: string; credential?: string }>;
             };
-            cachedConfig = resolved;
-            cachedAtMs = Date.now();
-            cachedCredKey = credFingerprint;
-            console.log(`[Twilio NTS] Issued cached ephemeral TURN tokens (${twilioServers.length} relays, TTL ${ttlSec}s)`);
-            return resolved;
+            const twilioServers: IceServerEntry[] = [];
+            for (const entry of data.ice_servers || []) {
+              const urls = entry.urls || entry.url;
+              if (!urls) continue;
+              // Skip duplicate bare stun entries if covered by FREE_STUN_SERVERS, keep all turn/turns relays
+              if (typeof urls === 'string' && urls.startsWith('stun:')) continue;
+              twilioServers.push({
+                urls,
+                ...(entry.username ? { username: entry.username } : {}),
+                ...(entry.credential ? { credential: entry.credential } : {}),
+              });
+            }
+
+            if (twilioServers.length > 0) {
+              const ttlSec = Math.max(600, Math.min(86400, Number(data.ttl) || 3600));
+              const resolved: ResolvedIceConfig = {
+                provider: 'twilio',
+                ttlSec,
+                expiresAt: new Date(Date.now() + 40 * 60 * 1000).toISOString(),
+                iceServers: [...FREE_STUN_SERVERS, ...twilioServers],
+              };
+              cachedConfig = resolved;
+              cachedAtMs = Date.now();
+              cachedCredKey = credFingerprint;
+              console.log(`[Twilio NTS] Issued cached ephemeral TURN tokens (${twilioServers.length} relays, TTL ${ttlSec}s)`);
+              return resolved;
+            }
+          } else {
+            const errText = await resp.text().catch(() => '');
+            console.warn(`[Twilio NTS] HTTP ${resp.status}: ${errText.slice(0, 180)}`);
           }
-        } else {
-          const errText = await resp.text().catch(() => '');
-          console.warn(`[Twilio NTS] HTTP ${resp.status}: ${errText.slice(0, 180)}`);
+        } catch (err) {
+          console.warn('[Twilio NTS Timeout/Network Fallback]', err instanceof Error ? err.message : String(err));
         }
       }
 

@@ -393,6 +393,9 @@ export interface PublicSettings {
     channelTitle?: string;
     channelId?: string;
     channelAvatar?: string;
+    channelHandle?: string;
+    channelUrl?: string;
+    connectionMode?: 'oauth' | 'channel_link';
   };
   tiktokConfigured: boolean;
   tiktokConnected: boolean;
@@ -402,6 +405,9 @@ export interface PublicSettings {
     displayName?: string;
     openId?: string;
     avatarUrl?: string;
+    handle?: string;
+    profileUrl?: string;
+    connectionMode?: 'oauth' | 'channel_link';
   };
 }
 
@@ -615,6 +621,9 @@ export interface CommunityMessage {
   senderAvatar: string;
   senderColor: string;
   content: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video' | 'audio';
+  mediaName?: string;
   createdAt: string;
 }
 
@@ -644,6 +653,9 @@ export interface LiveStreamSession {
   startedAt: string;
   endsAt?: string;
   maxDurationSec?: number;
+  isPaused?: boolean;
+  pausedAt?: string;
+  pauseReason?: string;
   recentMessages: LiveChatMessage[];
 }
 

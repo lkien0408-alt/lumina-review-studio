@@ -317,6 +317,9 @@ export interface ServerSettings {
     channelTitle?: string;
     channelId?: string;
     channelAvatar?: string;
+    channelHandle?: string;
+    channelUrl?: string;
+    connectionMode?: 'oauth' | 'channel_link';
   };
   tiktokClientKey: string;
   tiktokClientSecret: string;
@@ -328,6 +331,9 @@ export interface ServerSettings {
     open_id?: string;
     display_name?: string;
     avatar_url?: string;
+    handle?: string;
+    profileUrl?: string;
+    connectionMode?: 'oauth' | 'channel_link';
   };
 }
 
@@ -348,6 +354,9 @@ export interface PublicSettings {
     channelTitle?: string;
     channelId?: string;
     channelAvatar?: string;
+    channelHandle?: string;
+    channelUrl?: string;
+    connectionMode?: 'oauth' | 'channel_link';
   };
   tiktokConfigured: boolean;
   tiktokConnected: boolean;
@@ -357,6 +366,9 @@ export interface PublicSettings {
     displayName?: string;
     openId?: string;
     avatarUrl?: string;
+    handle?: string;
+    profileUrl?: string;
+    connectionMode?: 'oauth' | 'channel_link';
   };
 }
 

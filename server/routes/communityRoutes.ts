@@ -21,6 +21,7 @@ import {
   broadcastPostDeleted,
   broadcastPostUpdated,
   getRealtimeSnapshot,
+  handleBeaconDisconnect,
 } from '../services/communityRealtime.js';
 import {
   addPostComment,
@@ -54,12 +55,15 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 30 * 1024 * 1024 },
+  limits: { fileSize: 40 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (/^(image|video)\//i.test(file.mimetype)) {
+    const extOk = /\.(jpe?g|png|webp|gif|mp4|webm|mov|m4v|mp3|wav|m4a|ogg|aac|flac)$/i.test(
+      file.originalname || '',
+    );
+    if (/^(image|video|audio)\//i.test(file.mimetype) || extOk) {
       cb(null, true);
     } else {
-      cb(new Error('Chỉ hỗ trợ tải lên ảnh (JPG/PNG/WebP/GIF) hoặc video (MP4/WebM/MOV).'));
+      cb(new Error('Chỉ hỗ trợ ảnh (JPG/PNG/WebP/GIF), video (MP4/WebM/MOV) hoặc nhạc/âm thanh (MP3/WAV/M4A/OGG).'));
     }
   },
 });
@@ -68,8 +72,18 @@ export function createCommunityRouter(): express.Router {
   const router = express.Router();
 
   router.get('/ice-servers', async (_req, res) => {
-    const resolved = await resolveCostOptimizedIceServers();
-    res.json({ ok: true, ...resolved });
+    try {
+      const resolved = await resolveCostOptimizedIceServers();
+      res.json({ ok: true, ...resolved });
+    } catch {
+      res.json({
+        ok: true,
+        provider: 'stun_only',
+        ttlSec: 3600,
+        expiresAt: new Date(Date.now() + 3600 * 1000).toISOString(),
+        iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }],
+      });
+    }
   });
 
   router.get('/bootstrap', async (_req, res) => {
@@ -280,16 +294,48 @@ export function createCommunityRouter(): express.Router {
     res.json({ ok: true, messages: await listChannelMessages(channelId) });
   });
 
+  // Immediate teardown endpoint invoked by navigator.sendBeacon on browser tab close/reload
+  router.post(
+    '/realtime/beacon-leave',
+    express.text({ type: 'text/plain', limit: '4kb' }),
+    (req, res) => {
+      try {
+        const rawBody =
+          typeof req.body === 'string' && req.body.trim()
+            ? (JSON.parse(req.body) as Record<string, unknown>)
+            : ((req.body || {}) as Record<string, unknown>);
+        const result = handleBeaconDisconnect({
+          socketId: typeof rawBody.socketId === 'string' ? rawBody.socketId : undefined,
+          userId: typeof rawBody.userId === 'string' ? rawBody.userId : undefined,
+          streamId: typeof rawBody.streamId === 'string' ? rawBody.streamId : undefined,
+          callId: typeof rawBody.callId === 'string' ? rawBody.callId : undefined,
+          roomId: typeof rawBody.roomId === 'string' ? rawBody.roomId : undefined,
+          reason: typeof rawBody.reason === 'string' ? rawBody.reason : undefined,
+        });
+        res.json({ ok: true, ...result });
+      } catch {
+        res.json({ ok: false, cleaned: false });
+      }
+    },
+  );
+
   router.post('/upload', requireAuth, upload.single('file'), (req, res) => {
     if (!req.file) {
-      res.status(400).json({ ok: false, message: 'Thiếu file ảnh hoặc video.' });
+      res.status(400).json({ ok: false, message: 'Thiếu file ảnh, video hoặc âm thanh.' });
       return;
     }
-    const mediaType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
+    const name = req.file.originalname || '';
+    let mediaType: 'image' | 'video' | 'audio' = 'image';
+    if (req.file.mimetype.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(name)) {
+      mediaType = 'video';
+    } else if (req.file.mimetype.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|aac|flac)$/i.test(name)) {
+      mediaType = 'audio';
+    }
     res.json({
       ok: true,
       url: toMediaUrl(req.file.path),
       mediaType,
+      fileName: name || 'media',
     });
   });
 

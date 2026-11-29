@@ -416,7 +416,11 @@ export function getPublicSettings(): PublicSettings {
     hasServerCookies: hasServerCookies(),
     isCloudServer: IS_CONSTRAINED_CLOUD,
     youtubeConfigured: Boolean(s.youtubeClientId?.trim() && s.youtubeClientSecret?.trim()),
-    youtubeConnected: Boolean(s.youtubeTokens?.access_token || s.youtubeTokens?.refresh_token),
+    youtubeConnected: Boolean(
+      s.youtubeTokens?.access_token ||
+        s.youtubeTokens?.refresh_token ||
+        s.youtubeTokens?.channelTitle,
+    ),
     youtubeClientIdPreview: maskSecret(s.youtubeClientId),
     youtubeRedirectUri: s.youtubeRedirectUri,
     youtubeChannel: s.youtubeTokens
@@ -424,10 +428,15 @@ export function getPublicSettings(): PublicSettings {
           channelTitle: s.youtubeTokens.channelTitle,
           channelId: s.youtubeTokens.channelId,
           channelAvatar: s.youtubeTokens.channelAvatar,
+          channelHandle: s.youtubeTokens.channelHandle,
+          channelUrl: s.youtubeTokens.channelUrl,
+          connectionMode:
+            s.youtubeTokens.connectionMode ||
+            (s.youtubeTokens.access_token || s.youtubeTokens.refresh_token ? 'oauth' : 'channel_link'),
         }
       : undefined,
     tiktokConfigured: Boolean(s.tiktokClientKey?.trim() && s.tiktokClientSecret?.trim()),
-    tiktokConnected: Boolean(s.tiktokTokens?.access_token),
+    tiktokConnected: Boolean(s.tiktokTokens?.access_token || s.tiktokTokens?.display_name),
     tiktokClientKeyPreview: maskSecret(s.tiktokClientKey),
     tiktokRedirectUri: s.tiktokRedirectUri,
     tiktokAccount: s.tiktokTokens
@@ -435,6 +444,10 @@ export function getPublicSettings(): PublicSettings {
           displayName: s.tiktokTokens.display_name,
           openId: s.tiktokTokens.open_id,
           avatarUrl: s.tiktokTokens.avatar_url,
+          handle: s.tiktokTokens.handle,
+          profileUrl: s.tiktokTokens.profileUrl,
+          connectionMode:
+            s.tiktokTokens.connectionMode || (s.tiktokTokens.access_token ? 'oauth' : 'channel_link'),
         }
       : undefined,
   };

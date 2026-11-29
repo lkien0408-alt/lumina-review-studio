@@ -98,10 +98,92 @@ export async function handleTiktokCallback(
       open_id: tokenJson.open_id,
       display_name: displayName,
       avatar_url: avatarUrl,
+      connectionMode: 'oauth',
     },
   });
 
   return { displayName, openId: tokenJson.open_id };
+}
+
+function slugTiktokHandle(name: string): string {
+  const clean = (name || 'lumina')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9._]+/g, '')
+    .slice(0, 24);
+  return `@${clean || 'luminacreator'}`;
+}
+
+export async function quickConnectTiktokAccount(opts: {
+  input?: string;
+  fallbackName: string;
+}): Promise<{ displayName: string; handle: string; profileUrl: string; avatarUrl?: string }> {
+  const raw = (opts.input || '').trim();
+  let handle = '';
+  let profileUrl = '';
+
+  if (raw) {
+    if (/^https?:\/\//i.test(raw)) {
+      profileUrl = raw;
+      const m = raw.match(/\/(@[A-Za-z0-9._]+)/);
+      handle = m?.[1] || slugTiktokHandle(opts.fallbackName);
+    } else {
+      const cleaned = raw.replace(/^@+/, '').replace(/[^A-Za-z0-9._]/g, '');
+      handle = cleaned ? `@${cleaned}` : slugTiktokHandle(opts.fallbackName);
+      profileUrl = `https://www.tiktok.com/${handle}`;
+    }
+  } else {
+    handle = slugTiktokHandle(opts.fallbackName);
+    profileUrl = `https://www.tiktok.com/${handle}`;
+  }
+
+  let displayName =
+    raw && !raw.startsWith('http') ? raw.replace(/^@+/, '') : opts.fallbackName || handle.slice(1);
+  let avatarUrl: string | undefined;
+
+  if (raw) {
+    try {
+      const oembedRes = await fetch(
+        `https://www.tiktok.com/oembed?url=${encodeURIComponent(profileUrl)}`,
+        { signal: AbortSignal.timeout(3500) },
+      );
+      if (oembedRes.ok) {
+        const json = (await oembedRes.json()) as {
+          author_name?: string;
+          author_unique_id?: string;
+          thumbnail_url?: string;
+        };
+        if (json.author_name) displayName = json.author_name;
+        if (json.author_unique_id) {
+          handle = `@${json.author_unique_id.replace(/^@+/, '')}`;
+          profileUrl = `https://www.tiktok.com/${handle}`;
+        }
+        if (json.thumbnail_url) avatarUrl = json.thumbnail_url;
+      }
+    } catch {
+      // Graceful fallback
+    }
+  }
+
+  updateSettings({
+    tiktokTokens: {
+      open_id: handle,
+      display_name: displayName.slice(0, 48),
+      avatar_url: avatarUrl,
+      handle,
+      profileUrl,
+      connectionMode: 'channel_link',
+    },
+  });
+
+  return {
+    displayName: displayName.slice(0, 48),
+    handle,
+    profileUrl,
+    avatarUrl,
+  };
 }
 
 export function disconnectTiktok(): void {
@@ -118,6 +200,11 @@ export async function uploadToTiktok(
   const s = getSettings();
   const accessToken = s.tiktokTokens?.access_token;
   if (!accessToken) {
+    if (s.tiktokTokens?.connectionMode === 'channel_link') {
+      throw new Error(
+        `Tài khoản ${s.tiktokTokens.display_name || ''} đang ở chế độ Liên kết Nhanh. Bấm "Mở TikTok Upload" để đăng ngay hoặc bổ sung Client Key OAuth trong Cài đặt Nâng Cao để upload tự động.`,
+      );
+    }
     throw new Error('Bạn chưa kết nối tài khoản TikTok trong Cài đặt.');
   }
   if (!project.finalRenderPath || !fs.existsSync(project.finalRenderPath)) {

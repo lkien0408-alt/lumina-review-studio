@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  Check,
+  Clock,
   MessageSquare,
   Mic,
   MicOff,
@@ -30,6 +32,13 @@ export function GroupRoomModal({
   const [topic, setTopic] = useState<CommunityPostTopic>('ypp');
   const [withVideo, setWithVideo] = useState(true);
 
+  const postTopics = COMMUNITY_TOPICS.filter((t) => t.id !== 'all') as Array<{
+    id: CommunityPostTopic;
+    shortLabel: string;
+    label: string;
+    emoji: string;
+  }>;
+
   async function handleCreate() {
     await createGroupRoom({
       name: name.trim() || 'Phòng Thảo Luận Nhóm',
@@ -42,13 +51,13 @@ export function GroupRoomModal({
   return (
     <ModalShell open={open} onClose={onClose}>
       <div className="shrink-0 flex items-center justify-between px-5 sm:px-6 py-4 border-b border-[var(--border-hairline)]">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-9 h-9 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] flex items-center justify-center shrink-0">
             <Users className="w-4 h-4" />
           </span>
-          <div>
-            <h3 className="text-sm font-bold">Tạo Phòng Thảo Luận Nhóm</h3>
-            <p className="text-[11px] text-[var(--text-secondary)]">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold truncate">Tạo Phòng Thảo Luận Nhóm</h3>
+            <p className="text-[11px] text-[var(--text-secondary)] truncate">
               Gặp mặt, share màn hình & review chéo tối đa 6 thành viên
             </p>
           </div>
@@ -56,81 +65,141 @@ export function GroupRoomModal({
         <button
           type="button"
           onClick={onClose}
-          className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-surface-muted)] hover:opacity-80"
+          className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-surface-muted)] hover:opacity-80 shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch h-full">
-          <div className="md:col-span-5 apple-inset p-4 flex flex-col justify-between gap-4 bg-gradient-to-br from-[#0071E3]/10 via-[#5856D6]/10 to-transparent">
-            <div className="space-y-2.5">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-[10.5px] font-bold">
-                Phòng Họp Nhóm HD
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+          {/* Left Compact Overview Column */}
+          <div className="md:col-span-5 apple-inset p-4 space-y-3 bg-gradient-to-br from-[#0071E3]/10 via-[#5856D6]/10 to-transparent">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-[10.5px] font-bold">
+                Phòng Creator 6 Người
               </span>
-              <h4 className="text-base font-bold leading-snug">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent-amber-soft)] text-[var(--accent-amber)] text-[10.5px] font-bold tabular-nums">
+                <Clock className="w-3 h-3" />
+                Tối đa 1 phút / phiên
+              </span>
+            </div>
+
+            <div className="space-y-1">
+              <h4 className="text-sm font-bold leading-snug">
                 Trao đổi trực tiếp & sửa video cùng nhau
               </h4>
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
                 Hỗ trợ bật Camera, Micro, Chia sẻ màn hình Studio và nhắn tin ngay trong phòng họp nhóm.
               </p>
             </div>
-            <div className="space-y-2 text-[11px] text-[var(--text-secondary)]">
-              <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
-                ✓ Tối đa 6 thành viên đồng thời
-              </div>
-              <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
-                ✓ Chia sẻ màn hình chỉnh kịch bản mượt mà
-              </div>
-              <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
-                ✓ Tự động chuyển sang Avatar nếu máy không có Webcam
-              </div>
-              <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-semibold text-[var(--accent-blue)]">
-                ⏱ Thời lượng tối đa 01:00 / phiên
-              </div>
-            </div>
+
+            <ul className="space-y-2 pt-1 border-t border-[var(--border-hairline)] text-[11.5px] text-[var(--text-secondary)]">
+              <li className="flex items-start gap-2">
+                <Check className="w-3.5 h-3.5 text-[var(--accent-green)] shrink-0 mt-0.5" />
+                <span>Tối đa 6 thành viên đồng thời, đường truyền ổn định</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <Check className="w-3.5 h-3.5 text-[var(--accent-green)] shrink-0 mt-0.5" />
+                <span>Chia sẻ màn hình chỉnh kịch bản & soi khung mượt mà</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <Check className="w-3.5 h-3.5 text-[var(--accent-green)] shrink-0 mt-0.5" />
+                <span>Tự động dùng Avatar Studio nếu thiết bị chưa gắn Webcam</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <Check className="w-3.5 h-3.5 text-[var(--accent-blue)] shrink-0 mt-0.5" />
+                <span className="font-medium text-[var(--text-primary)]">
+                  Tự ngắt an toàn khi bạn rời trình duyệt
+                </span>
+              </li>
+            </ul>
           </div>
 
-          <div className="md:col-span-7 space-y-4 flex flex-col justify-center">
+          {/* Right Setup Form Column */}
+          <div className="md:col-span-7 space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+              <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1.5">
                 Tên phòng thảo luận
               </label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                placeholder="VD: Cùng tối ưu Hook 3 giây & Sub Viral"
                 className="apple-input w-full px-3.5 py-2.5 text-sm"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+              <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1.5">
                 Chủ đề chính
               </label>
-              <select
-                value={topic}
-                onChange={(e) => setTopic(e.target.value as CommunityPostTopic)}
-                className="apple-input w-full px-3.5 py-2.5 text-xs font-medium"
-              >
-                {COMMUNITY_TOPICS.filter((t) => t.id !== 'all').map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.emoji} {t.label}
-                  </option>
-                ))}
-              </select>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {postTopics.map((t) => {
+                  const active = topic === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setTopic(t.id)}
+                      className={`px-2.5 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors text-left ${
+                        active
+                          ? 'border-[var(--accent-blue)] bg-[var(--accent-blue-soft)] text-[var(--accent-blue)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span className="shrink-0">{t.emoji}</span>
+                      <span className="truncate">{t.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <label className="apple-inset p-3.5 flex items-center gap-2.5 text-xs font-medium cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={withVideo}
-                onChange={(e) => setWithVideo(e.target.checked)}
-                className="accent-[var(--accent-blue)]"
-              />
-              <span>Bật Camera khi vào phòng (tự lùi về Thoại nếu chưa có Webcam)</span>
-            </label>
+            <div>
+              <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1.5">
+                Chế độ tham gia mặc định
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWithVideo(true)}
+                  className={`p-3 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                    withVideo
+                      ? 'border-[var(--accent-blue)] bg-[var(--accent-blue-soft)] text-[var(--accent-blue)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <Video className="w-4 h-4 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold leading-tight">Camera + Mic</div>
+                    <div className="text-[10px] opacity-80 truncate mt-0.5">Họp video trực tiếp</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setWithVideo(false)}
+                  className={`p-3 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                    !withVideo
+                      ? 'border-[var(--accent-blue)] bg-[var(--accent-blue-soft)] text-[var(--accent-blue)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <Mic className="w-4 h-4 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold leading-tight">Chỉ Micro (Audio)</div>
+                    <div className="text-[10px] opacity-80 truncate mt-0.5">Nhẹ mạng, dùng Avatar</div>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div className="text-[11px] text-[var(--text-secondary)] bg-[var(--bg-surface-muted)] px-3 py-2 rounded-xl flex items-center gap-2">
+              <Clock className="w-3.5 h-3.5 text-[var(--accent-amber)] shrink-0" />
+              <span>Phiên phòng nhóm giới hạn tối đa 1 phút để tối ưu đường truyền cho mọi người.</span>
+            </div>
           </div>
         </div>
       </div>
@@ -149,7 +218,7 @@ export function GroupRoomModal({
           className="apple-btn-primary px-6 py-2.5 text-xs flex items-center justify-center gap-2"
         >
           <Users className="w-4 h-4" />
-          <span>Mở Phòng Thảo Luận Ngay</span>
+          <span>Tạo & Vào Phòng</span>
         </button>
       </div>
     </ModalShell>

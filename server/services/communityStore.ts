@@ -567,6 +567,9 @@ export async function listChannelMessages(channelId: string): Promise<CommunityM
     sender_avatar: string;
     sender_color: string;
     content: string;
+    media_url: string | null;
+    media_type: 'image' | 'video' | 'audio' | null;
+    media_name: string | null;
     created_at: string;
   }>(
     `SELECT * FROM (
@@ -582,6 +585,9 @@ export async function listChannelMessages(channelId: string): Promise<CommunityM
     senderAvatar: r.sender_avatar,
     senderColor: r.sender_color,
     content: r.content,
+    mediaUrl: r.media_url || undefined,
+    mediaType: r.media_type || undefined,
+    mediaName: r.media_name || undefined,
     createdAt: r.created_at,
   }));
 }
@@ -594,8 +600,20 @@ export async function appendChannelMessage(input: {
   senderAvatar: string;
   senderColor: string;
   content: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video' | 'audio';
+  mediaName?: string;
   createdAt?: string;
 }): Promise<CommunityMessage> {
+  const safeMediaType =
+    input.mediaType === 'audio' || input.mediaType === 'video' || input.mediaType === 'image'
+      ? input.mediaType
+      : undefined;
+  const safeMediaUrl =
+    input.mediaUrl && (/^\/(media|showcase)\//.test(input.mediaUrl) || /^https?:\/\//.test(input.mediaUrl))
+      ? input.mediaUrl.slice(0, 500)
+      : undefined;
+
   const msg: CommunityMessage = {
     id: input.id || uuid(),
     channelId: input.channelId,
@@ -604,13 +622,16 @@ export async function appendChannelMessage(input: {
     senderAvatar: input.senderAvatar.slice(0, 8),
     senderColor: input.senderColor || '#0071E3',
     content: input.content.trim().slice(0, 2000),
+    mediaUrl: safeMediaUrl,
+    mediaType: safeMediaUrl ? safeMediaType : undefined,
+    mediaName: safeMediaUrl && input.mediaName ? input.mediaName.trim().slice(0, 120) : undefined,
     createdAt: input.createdAt || new Date().toISOString(),
   };
 
   await dbExecute(
     `INSERT INTO community_messages (
-       id, channel_id, sender_id, sender_name, sender_avatar, sender_color, content, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       id, channel_id, sender_id, sender_name, sender_avatar, sender_color, content, media_url, media_type, media_name, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       msg.id,
       msg.channelId,
@@ -619,17 +640,90 @@ export async function appendChannelMessage(input: {
       msg.senderAvatar,
       msg.senderColor,
       msg.content,
+      msg.mediaUrl || null,
+      msg.mediaType || null,
+      msg.mediaName || null,
       msg.createdAt,
     ],
   );
   return msg;
 }
 
+async function ensureShowcaseVideosOnSeedPosts(): Promise<void> {
+  const now = new Date();
+  const iso = (minsAgo: number) => new Date(now.getTime() - minsAgo * 60_000).toISOString();
+
+  // Attach playable Showcase video to seed-post-editing if it doesn't have an attached project yet
+  const editingRow = await dbQueryOne<{ attached_project_json: string | null }>(
+    'SELECT attached_project_json FROM community_posts WHERE id = ?',
+    ['seed-post-editing'],
+  );
+  if (editingRow && !editingRow.attached_project_json) {
+    const projectCard: AttachedProjectCard = {
+      projectId: 'showcase-reel-916',
+      title: 'Clip 9:16 Dựng Studio • Viral Bold + Ducking -14 LUFS',
+      finalRenderUrl: '/showcase/reel-vertical.mp4',
+      complianceScore: 96,
+      outputLanguage: 'vi-VN',
+      niche: 'tech',
+      tone: 'witty',
+      targetFormat: '9:16',
+      subtitlePreset: 'viral_bold',
+      hookSample: '3 mẹo cắt nhịp 5 giây giữ chân 80% người xem ngay từ khung hình đầu!',
+    };
+    await dbExecute(
+      'UPDATE community_posts SET attached_project_json = ? WHERE id = ?',
+      [JSON.stringify(projectCard), 'seed-post-editing'],
+    );
+    invalidateCommunityFeedCache();
+  }
+
+  // Ensure a dedicated Studio Edited Video showcase post exists for everyone to watch immediately
+  const existingVideoPost = await dbQueryOne<{ id: string }>(
+    'SELECT id FROM community_posts WHERE id = ?',
+    ['seed-post-video-showcase'],
+  );
+  if (!existingVideoPost) {
+    const cinemaCard: AttachedProjectCard = {
+      projectId: 'showcase-cinema-169',
+      title: 'Thành Quả 16:9 Cinema Review • AI Lumina Voice',
+      finalRenderUrl: '/showcase/studio-cinema.mp4',
+      complianceScore: 98,
+      outputLanguage: 'vi-VN',
+      niche: 'gadget',
+      tone: 'cinematic',
+      targetFormat: '16:9',
+      subtitlePreset: 'apple_glass',
+      hookSample: 'Xem trọn bản thành phẩm vừa xuất trên Lumina Studio kèm cấu hình gốc YPP 98/100.',
+    };
+    await createCommunityPost({
+      id: 'seed-post-video-showcase',
+      authorId: 'seed-hoang-nam',
+      authorName: 'Hoàng Nam Shorts',
+      authorAvatar: '⚡',
+      authorColor: '#5856D6',
+      authorRole: 'Triệu View TikTok',
+      topic: 'showcase',
+      content:
+        'Demo video 16:9 mình vừa edit trực tiếp trên Lumina Studio xong: màu mượt, giọng AI ấm dày kết hợp nhạc nền tự giảm âm lượng khi đọc. Anh em bấm Play xem ngay bên dưới hoặc nhấn "Áp Vào Studio" để lấy nguyên cấu hình nhé!',
+      formulaTip:
+        '16:9 Cinema • CRF 20 • AI Lumina Sulafat • BGM Apple Minimal -14 LUFS • Editorial Frame',
+      attachedProject: cinemaCard,
+      createdAt: iso(42),
+    });
+    await setPostReaction('seed-post-video-showcase', 'seed-minh-anh', 'fire');
+    await setPostReaction('seed-post-video-showcase', 'seed-linh-chi', 'love');
+  }
+}
+
 export async function seedInitialCommunityIfEmpty(): Promise<void> {
   const existingCount = await dbQueryOne<{ cnt: number }>(
     'SELECT COUNT(*) AS cnt FROM community_posts',
   );
-  if (Number(existingCount?.cnt ?? 0) > 0) return;
+  if (Number(existingCount?.cnt ?? 0) > 0) {
+    await ensureShowcaseVideosOnSeedPosts();
+    return;
+  }
 
   const now = Date.now();
   const iso = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString();
@@ -702,6 +796,8 @@ export async function seedInitialCommunityIfEmpty(): Promise<void> {
       'Chuẩn phối âm Studio: Giọng 100% | BGM 14% (Tech Pulse / Apple Minimal) | Auto-Ducking Ratio 4x | Loudnorm -14 LUFS.',
     createdAt: iso(75),
   });
+
+  await ensureShowcaseVideosOnSeedPosts();
 
   const existingMsgs = await dbQueryOne<{ cnt: number }>(
     'SELECT COUNT(*) AS cnt FROM community_messages',
