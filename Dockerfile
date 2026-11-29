@@ -1,7 +1,6 @@
 FROM node:22-bookworm-slim
 
-ENV NODE_ENV=production \
-    PORT=4310 \
+ENV PORT=4310 \
     PYTHONIOENCODING=utf-8 \
     PYTHONUTF8=1 \
     FFMPEG_PATH=/usr/bin/ffmpeg \
@@ -23,10 +22,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY package*.json ./
-RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+RUN if [ -f package-lock.json ]; then npm ci --include=dev; else npm install --include=dev; fi
 
 COPY . .
-RUN npx vite build && npx tsc -p tsconfig.server.json
+RUN ./node_modules/.bin/vite build && ./node_modules/.bin/tsc -p tsconfig.server.json \
+  && npm prune --omit=dev
+
+ENV NODE_ENV=production
 
 RUN mkdir -p /app/data
 
