@@ -1,7 +1,15 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
-import { getProjectDir, getSettings, ROOT_DIR, toMediaUrl } from '../store.js';
+import {
+  DEFAULT_PRO_AUDIO,
+  getProjectDir,
+  getSettings,
+  ROOT_DIR,
+  toMediaUrl,
+  VOICE_PREVIEWS_DIR,
+} from '../store.js';
 import type { EmotionType, OutputLanguage, Project, SceneItem, TtsEngine } from '../types.js';
 import { execProcess, getFfmpegPath, probeDuration } from './mediaService.js';
 import { LANGUAGE_META } from './scriptService.js';
@@ -606,4 +614,152 @@ export async function generateProjectVoiceover(project: Project): Promise<{
     engineUsed,
     fallbackNotice,
   };
+}
+
+const PREVIEW_SAMPLE_TEXTS: Record<OutputLanguage, string> = {
+  'vi-VN': 'Xin chào! Đây là giọng đọc thử nghiệm từ Lumina Studio, rõ nét và ấm áp cho video review của bạn.',
+  'en-US': 'Hey everyone! Welcome back to Lumina Studio — crystal-clear storytelling ready for your next viral review.',
+  'en-GB': 'Hello there! Welcome to Lumina Studio — balanced, engaging British narration built for modern reviews.',
+  'zh-CN': '大家好！欢迎来到 Lumina Studio，清晰自然的配音让你的测评视频更具吸引力。',
+  'ja-JP': 'こんにちは！Lumina Studio の自然なナレーション音声をプレビューしています。',
+  'ko-KR': '안녕하세요! 루미나 스튜디오의 선명하고 자연스러운 리뷰 보이스 샘플입니다.',
+  'th-TH': 'สวัสดีครับ นี่คือตัวอย่างเสียงพากย์จาก Lumina Studio ที่คมชัดและเป็นธรรมชาติ',
+  'id-ID': 'Halo semuanya! Ini adalah pratinjau suara alami dari Lumina Studio untuk video ulasan Anda.',
+  'es-ES': '¡Hola a todos! Esta es una vista previa de voz natural de Lumina Studio para tus reseñas.',
+  'fr-FR': 'Bonjour à tous ! Voici un aperçu vocal naturel et chaleureux conçu dans Lumina Studio.',
+  'de-DE': 'Hallo zusammen! Dies ist eine klare, natürliche Stimmvorschau aus dem Lumina Studio.',
+};
+
+export async function generateVoicePreviewSample(opts: {
+  engine?: TtsEngine;
+  voiceId?: string;
+  outputLanguage?: OutputLanguage;
+  rate?: string;
+  pitch?: string;
+  stylePrompt?: string;
+  customText?: string;
+}): Promise<{
+  audioUrl: string;
+  engineUsed: TtsEngine;
+  voiceUsed: string;
+  cached: boolean;
+  notice?: string;
+}> {
+  fs.mkdirSync(VOICE_PREVIEWS_DIR, { recursive: true });
+  const settings = getSettings();
+  const lang: OutputLanguage =
+    opts.outputLanguage && LANGUAGE_META[opts.outputLanguage] ? opts.outputLanguage : 'vi-VN';
+  const requestedEngine: TtsEngine = opts.engine || 'edge';
+  const requestedVoice = opts.voiceId || LANGUAGE_META[lang].defaultEdgeVoice;
+
+  let engineUsed: TtsEngine = requestedEngine;
+  let voiceUsed = requestedVoice;
+  let notice: string | undefined;
+
+  if (engineUsed === 'gemini' && !settings.geminiApiKey?.trim()) {
+    const reqMeta = VOICE_CATALOG.find((v) => v.id === requestedVoice);
+    const matchingEdge = VOICE_CATALOG.find(
+      (v) =>
+        v.engine === 'edge' &&
+        v.languages.includes(lang as never) &&
+        (!reqMeta || v.gender === reqMeta.gender),
+    );
+    engineUsed = 'edge';
+    voiceUsed = matchingEdge?.id || resolveEdgeVoiceForLanguage('', lang);
+    notice = 'Chưa có Gemini Key nên phát giọng Neural mẫu tương đương (cùng giới tính & ngôn ngữ).';
+  } else if (engineUsed === 'elevenlabs' && !settings.elevenLabsApiKey?.trim()) {
+    const reqMeta = VOICE_CATALOG.find((v) => v.id === requestedVoice);
+    const matchingEdge = VOICE_CATALOG.find(
+      (v) =>
+        v.engine === 'edge' &&
+        v.languages.includes(lang as never) &&
+        (!reqMeta || v.gender === reqMeta.gender),
+    );
+    engineUsed = 'edge';
+    voiceUsed = matchingEdge?.id || resolveEdgeVoiceForLanguage('', lang);
+    notice = 'Chưa có ElevenLabs Key nên phát giọng Neural mẫu tương đương.';
+  } else if (engineUsed === 'edge') {
+    voiceUsed = resolveEdgeVoiceForLanguage(requestedVoice, lang);
+  }
+
+  const rate = opts.rate || '+0%';
+  const pitch = opts.pitch || '+0Hz';
+  const sampleText =
+    (opts.customText || '').trim().slice(0, 220) ||
+    PREVIEW_SAMPLE_TEXTS[lang] ||
+    PREVIEW_SAMPLE_TEXTS['vi-VN'];
+
+  const hash = crypto
+    .createHash('sha1')
+    .update(
+      JSON.stringify({
+        engineUsed,
+        voiceUsed,
+        lang,
+        rate,
+        pitch,
+        style: opts.stylePrompt || '',
+        sampleText,
+      }),
+    )
+    .digest('hex')
+    .slice(0, 16);
+
+  const outPath = path.join(VOICE_PREVIEWS_DIR, `preview_${hash}.wav`);
+  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
+    return {
+      audioUrl: `${toMediaUrl(outPath)}?t=${Math.floor(fs.statSync(outPath).mtimeMs)}`,
+      engineUsed,
+      voiceUsed,
+      cached: true,
+      notice,
+    };
+  }
+
+  const tmpDir = path.join(VOICE_PREVIEWS_DIR, `tmp_${hash}_${Date.now()}`);
+  fs.mkdirSync(tmpDir, { recursive: true });
+  try {
+    const dummyScene: SceneItem = {
+      id: `preview-${hash}`,
+      order: 0,
+      clipStart: 0,
+      clipEnd: 5,
+      narration: sampleText,
+      emotion: 'warm',
+      overlayHeadline: 'Preview',
+      editorialAngle: 'Preview',
+    };
+
+    let rawPath: string;
+    if (engineUsed === 'gemini') {
+      rawPath = await synthesizeWithGemini(
+        dummyScene,
+        0,
+        tmpDir,
+        voiceUsed,
+        opts.stylePrompt || '',
+        lang,
+      );
+    } else if (engineUsed === 'elevenlabs') {
+      rawPath = await synthesizeWithElevenLabs(dummyScene, 0, tmpDir, voiceUsed);
+    } else {
+      const edgeOut = await synthesizeAllWithEdge([dummyScene], tmpDir, voiceUsed, lang, rate, pitch);
+      rawPath = edgeOut[0].rawPath;
+    }
+
+    await applyVocalMastering(rawPath, outPath, true, DEFAULT_PRO_AUDIO);
+    return {
+      audioUrl: `${toMediaUrl(outPath)}?t=${Date.now()}`,
+      engineUsed,
+      voiceUsed,
+      cached: false,
+      notice,
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup
+    }
+  }
 }

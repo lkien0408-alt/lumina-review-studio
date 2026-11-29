@@ -23,6 +23,7 @@ export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const BGM_DIR = path.join(DATA_DIR, 'bgm');
 export const MEMES_DIR = path.join(DATA_DIR, 'memes');
 export const SFX_DIR = path.join(DATA_DIR, 'sfx');
+export const VOICE_PREVIEWS_DIR = path.join(DATA_DIR, 'voice_previews');
 export const COOKIES_PATH = path.join(DATA_DIR, 'server_cookies.txt');
 export const IS_CONSTRAINED_CLOUD =
   process.env.RENDER === 'true' ||
@@ -85,7 +86,15 @@ export const DEFAULT_AUTOPILOT: AutoPilotConfig = {
 };
 
 export function ensureDirectories(): void {
-  for (const dir of [DATA_DIR, PROJECTS_DIR, UPLOADS_DIR, BGM_DIR, MEMES_DIR, SFX_DIR]) {
+  for (const dir of [
+    DATA_DIR,
+    PROJECTS_DIR,
+    UPLOADS_DIR,
+    BGM_DIR,
+    MEMES_DIR,
+    SFX_DIR,
+    VOICE_PREVIEWS_DIR,
+  ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }

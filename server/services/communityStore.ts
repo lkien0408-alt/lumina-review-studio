@@ -46,6 +46,7 @@ function normalizePost(raw: Partial<CommunityPost>): CommunityPost {
     authorName: raw.authorName || 'Creator Ẩn Danh',
     authorAvatar: raw.authorAvatar || '🎬',
     authorColor: raw.authorColor || '#0071E3',
+    authorAvatarUrl: raw.authorAvatarUrl || undefined,
     authorRole: raw.authorRole || 'Creator Studio',
     topic: raw.topic || 'ypp',
     content: raw.content || '',
@@ -331,6 +332,7 @@ export function upsertCommunityProfile(profile: CommunityProfile): CommunityProf
     displayName: (profile.displayName || 'Creator Mới').trim().slice(0, 40),
     avatarEmoji: (profile.avatarEmoji || '🎬').slice(0, 8),
     avatarColor: profile.avatarColor || '#0071E3',
+    avatarUrl: profile.avatarUrl || undefined,
     role: (profile.role || 'Creator Studio').trim().slice(0, 42),
     bio: (profile.bio || '').trim().slice(0, 220),
     lastSeenAt: now,
@@ -380,6 +382,7 @@ export function createCommunityPost(input: {
   authorName: string;
   authorAvatar: string;
   authorColor: string;
+  authorAvatarUrl?: string;
   authorRole: string;
   topic: CommunityPostTopic;
   content: string;
@@ -396,6 +399,7 @@ export function createCommunityPost(input: {
     authorName: input.authorName.trim().slice(0, 48),
     authorAvatar: input.authorAvatar.slice(0, 8),
     authorColor: input.authorColor || '#0071E3',
+    authorAvatarUrl: input.authorAvatarUrl || undefined,
     authorRole: input.authorRole.trim().slice(0, 48),
     topic: input.topic,
     content: input.content.trim().slice(0, 5000),
@@ -480,6 +484,7 @@ export function addPostComment(
     authorName: string;
     authorAvatar: string;
     authorColor: string;
+    authorAvatarUrl?: string;
     authorRole: string;
     content: string;
   },
@@ -497,6 +502,7 @@ export function addPostComment(
     authorName: input.authorName.trim().slice(0, 48),
     authorAvatar: input.authorAvatar.slice(0, 8),
     authorColor: input.authorColor || '#0071E3',
+    authorAvatarUrl: input.authorAvatarUrl || undefined,
     authorRole: input.authorRole.trim().slice(0, 48),
     content: input.content.trim().slice(0, 1500),
     likes: [],

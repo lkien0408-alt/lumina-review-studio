@@ -6,6 +6,7 @@ import {
   Edit3,
   Eye,
   Flame,
+  LogIn,
   MessageCircle,
   Phone,
   Radio,
@@ -17,6 +18,7 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useCommunity } from '../../context/CommunityContext';
 import { useStudio } from '../../context/StudioContext';
 import { COMMUNITY_TOPICS, type CommunityTopic } from '../../types';
@@ -38,6 +40,7 @@ const CHAT_CHANNELS = [
 ];
 
 export function CommunityHub() {
+  const { user: authUser, openAuthModal } = useAuth();
   const {
     profile,
     wsConnected,
@@ -157,40 +160,72 @@ export function CommunityHub() {
 
       {/* 3-Column Facebook-style Layout */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* LEFT RAIL: Profile + Topic Groups + Studio Bridge */}
+        {/* LEFT RAIL: Facebook-style Cover + Profile + Topic Groups + Studio Bridge */}
         <aside className="xl:col-span-3 space-y-4">
-          {/* Creator Identity Card */}
-          <div className="apple-card p-4 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className="w-11 h-11 rounded-full flex items-center justify-center text-xl text-white shadow-sm shrink-0 select-none"
-                  style={{ backgroundColor: profile.avatarColor }}
-                >
-                  {profile.avatarEmoji}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-bold truncate">{profile.displayName}</div>
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {profile.role}
+          {/* Creator Identity Cover Card */}
+          <div className="apple-card overflow-hidden">
+            <div
+              className="h-16 w-full"
+              style={{
+                background:
+                  authUser?.coverGradient ||
+                  `linear-gradient(135deg, ${profile.avatarColor} 0%, #4F46E5 100%)`,
+              }}
+            />
+            <div className="px-4 pb-4 -mt-7 space-y-3">
+              <div className="flex items-end justify-between gap-2">
+                <div className="flex items-end gap-2.5 min-w-0">
+                  {profile.avatarUrl ? (
+                    <img
+                      src={profile.avatarUrl}
+                      alt={profile.displayName}
+                      className="w-12 h-12 rounded-full object-cover border-2 border-[var(--bg-surface)] shadow-md shrink-0"
+                    />
+                  ) : (
+                    <div
+                      className="w-12 h-12 rounded-full flex items-center justify-center text-2xl text-white border-2 border-[var(--bg-surface)] shadow-md shrink-0 select-none"
+                      style={{ backgroundColor: profile.avatarColor }}
+                    >
+                      {profile.avatarEmoji}
+                    </div>
+                  )}
+                  <div className="min-w-0 pt-5">
+                    <div className="text-sm font-bold truncate">{profile.displayName}</div>
+                    <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                      {profile.role}
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (authUser) {
+                      openAuthModal('profile');
+                    } else {
+                      setNameDraft(profile.displayName);
+                      setRoleDraft(profile.role);
+                      setEmojiDraft(profile.avatarEmoji);
+                      setColorDraft(profile.avatarColor);
+                      setEditingProfile((v) => !v);
+                    }
+                  }}
+                  className="p-1.5 rounded-full hover:bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] shrink-0"
+                  title="Chỉnh hồ sơ hiển thị"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setNameDraft(profile.displayName);
-                  setRoleDraft(profile.role);
-                  setEmojiDraft(profile.avatarEmoji);
-                  setColorDraft(profile.avatarColor);
-                  setEditingProfile((v) => !v);
-                }}
-                className="p-1.5 rounded-full hover:bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]"
-                title="Chỉnh hồ sơ hiển thị"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-              </button>
-            </div>
+
+              {!authUser && (
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('login')}
+                  className="apple-btn-primary w-full py-2 text-xs flex items-center justify-center gap-1.5"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Đăng Nhập / Tạo Tài Khoản</span>
+                </button>
+              )}
 
             {editingProfile ? (
               <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
@@ -249,10 +284,11 @@ export function CommunityHub() {
                 className="w-full apple-btn-secondary py-1.5 px-3 text-[11px] flex items-center justify-center gap-1.5"
                 title="Tạo danh tính tách biệt cho tab hiện tại để test gọi & xem live 2 tab trên cùng 1 máy"
               >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>Tạo Danh Tính Tab Riêng (Test 2 Tab)</span>
-              </button>
-            )}
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Tạo Danh Tính Tab Riêng (Test 2 Tab)</span>
+            </button>
+          )}
+            </div>
           </div>
 
           {/* Facebook Groups / Topic Filter */}
@@ -580,12 +616,20 @@ export function CommunityHub() {
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <div className="relative shrink-0">
-                        <div
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-sm text-white"
-                          style={{ backgroundColor: u.avatarColor }}
-                        >
-                          {u.avatarEmoji}
-                        </div>
+                        {u.avatarUrl ? (
+                          <img
+                            src={u.avatarUrl}
+                            alt={u.displayName}
+                            className="w-8 h-8 rounded-full object-cover"
+                          />
+                        ) : (
+                          <div
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-sm text-white"
+                            style={{ backgroundColor: u.avatarColor }}
+                          >
+                            {u.avatarEmoji}
+                          </div>
+                        )}
                         <span
                           className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-surface)]"
                           style={{

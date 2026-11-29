@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Zap,
@@ -19,18 +19,22 @@ import {
   Wand2,
   SlidersHorizontal,
   ChevronDown,
+  Volume2,
+  Square,
 } from 'lucide-react';
-import { formatSec, formatViews } from '../lib/api';
+import { api, formatSec, formatViews } from '../lib/api';
 import { STUDIO_BLUEPRINTS, type StudioBlueprint } from '../lib/blueprints';
 import { useStudio } from '../context/StudioContext';
 import {
   AnimatedSegmentedControl,
+  AnimatedVoiceWave,
   EASE_APPLE,
   LiquidOptionChip,
   SPRING_SNAPPY,
   VisualLanguagePicker,
 } from './MotionPrimitives';
 import {
+  LANGUAGE_OPTIONS,
   NICHE_OPTIONS,
   SUBTITLE_PRESETS,
   type AspectRatio,
@@ -38,6 +42,8 @@ import {
   type OutputLanguage,
   type SubtitlePreset,
   type ToneType,
+  type TtsEngine,
+  type VoiceOption,
 } from '../types';
 
 const EXPRESS_STAGES = [
@@ -58,6 +64,8 @@ export function ExpressStudio() {
     activeAzJob,
     activeExpressStatus: expressStatus,
     lastAiReport,
+    playingAudioId,
+    togglePlayAudio,
     setActiveView,
     importFromUrl,
     uploadLocalVideo,
@@ -83,7 +91,65 @@ export function ExpressStudio() {
   const [autoPublishYoutube, setAutoPublishYoutube] = useState(false);
   const [autoPublishTiktok, setAutoPublishTiktok] = useState(false);
   const [showAllNiches, setShowAllNiches] = useState(false);
+  const [voices, setVoices] = useState<VoiceOption[]>([]);
+  const [voiceEngine, setVoiceEngine] = useState<TtsEngine>(project?.voiceConfig?.engine || 'edge');
+  const [voiceId, setVoiceId] = useState<string>(
+    project?.voiceConfig?.voiceId || 'vi-VN-HoaiMyNeural',
+  );
+  const [auditioningVoice, setAuditioningVoice] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    api.listVoices().then((r) => setVoices(r.voices)).catch(() => {});
+  }, []);
+
+  const expressFilteredVoices = voices.filter(
+    (v) =>
+      v.engine === voiceEngine &&
+      (v.languages.includes('ALL' as never) || v.languages.includes(outputLanguage as never)),
+  );
+
+  function handleExpressLangChange(nextLang: OutputLanguage) {
+    setOutputLanguage(nextLang);
+    if (voiceEngine === 'edge') {
+      const m = voices.find((v) => v.engine === 'edge' && v.languages.includes(nextLang as never));
+      const nextV =
+        m?.id || LANGUAGE_OPTIONS.find((l) => l.code === nextLang)?.defaultEdgeVoice || voiceId;
+      setVoiceId(nextV);
+    }
+  }
+
+  function handleExpressEngineChange(nextEng: TtsEngine) {
+    setVoiceEngine(nextEng);
+    const first = voices.find(
+      (v) =>
+        v.engine === nextEng &&
+        (v.languages.includes('ALL' as never) || v.languages.includes(outputLanguage as never)),
+    );
+    if (first) setVoiceId(first.id);
+  }
+
+  async function handleExpressVoicePreview() {
+    const previewKey = `express-voice-${voiceId}-${outputLanguage}`;
+    if (playingAudioId === previewKey) {
+      togglePlayAudio(previewKey, '');
+      return;
+    }
+    setAuditioningVoice(true);
+    try {
+      const res = await api.previewVoice({
+        engine: voiceEngine,
+        voiceId,
+        outputLanguage,
+      });
+      if (res.notice) notify(res.notice, 'success');
+      togglePlayAudio(previewKey, res.audioUrl);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Không nghe thử được giọng đọc', 'error');
+    } finally {
+      setAuditioningVoice(false);
+    }
+  }
 
   const isAzJobActive =
     activeAzJob !== null && !['done', 'error'].includes(activeAzJob.stage);
@@ -127,6 +193,8 @@ export function ExpressStudio() {
       targetFormat,
       subtitlePreset,
       autoInsertMemes,
+      voiceEngine,
+      voiceId,
       autoPublishPlatforms: platforms,
       privacyStatus: 'private',
     });
@@ -400,7 +468,83 @@ export function ExpressStudio() {
               <Languages className="w-3.5 h-3.5 text-[var(--accent-blue)]" />
               Ngôn ngữ thuyết minh ({outputLanguage})
             </label>
-            <VisualLanguagePicker value={outputLanguage} onChange={setOutputLanguage} />
+            <VisualLanguagePicker value={outputLanguage} onChange={handleExpressLangChange} />
+          </div>
+
+          {/* Voice Engine + Model Audition Before Generating */}
+          <div className="apple-inset p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                Chọn Model Giọng Đọc & Nghe Thử Trước
+              </span>
+              <div className="flex items-center gap-1">
+                {(['edge', 'gemini', 'elevenlabs'] as TtsEngine[]).map((eng) => (
+                  <button
+                    key={eng}
+                    type="button"
+                    onClick={() => handleExpressEngineChange(eng)}
+                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold transition-colors ${
+                      voiceEngine === eng
+                        ? 'bg-[var(--accent-blue)] text-white shadow-sm'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {eng === 'edge'
+                      ? 'Neural 0đ'
+                      : eng === 'gemini'
+                        ? 'Gemini 3.8'
+                        : 'ElevenLabs'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <select
+                value={voiceId}
+                onChange={(e) => setVoiceId(e.target.value)}
+                className="apple-input flex-1 min-w-0 px-3 py-2 text-xs font-medium"
+              >
+                {expressFilteredVoices.length === 0 ? (
+                  <option value={voiceId}>{voiceId}</option>
+                ) : (
+                  expressFilteredVoices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label} — {v.badge}
+                    </option>
+                  ))
+                )}
+              </select>
+
+              <button
+                type="button"
+                disabled={auditioningVoice}
+                onClick={handleExpressVoicePreview}
+                className={`apple-btn-secondary px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2 shrink-0 ${
+                  playingAudioId === `express-voice-${voiceId}-${outputLanguage}`
+                    ? 'border-[var(--accent-blue)] text-[var(--accent-blue)] bg-[var(--accent-blue-soft)]'
+                    : ''
+                }`}
+              >
+                {auditioningVoice ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : playingAudioId === `express-voice-${voiceId}-${outputLanguage}` ? (
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-[var(--accent-blue)]" />
+                )}
+                <AnimatedVoiceWave
+                  active={playingAudioId === `express-voice-${voiceId}-${outputLanguage}`}
+                />
+                <span>
+                  {auditioningVoice
+                    ? 'Đang tạo mẫu...'
+                    : playingAudioId === `express-voice-${voiceId}-${outputLanguage}`
+                      ? 'Dừng nghe'
+                      : 'Nghe thử giọng'}
+                </span>
+              </button>
+            </div>
           </div>
 
           {/* Niche Interactive Chips */}

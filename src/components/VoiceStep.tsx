@@ -12,6 +12,8 @@ import {
   Sliders,
   ChevronDown,
   Languages,
+  Volume2,
+  Square,
 } from 'lucide-react';
 import { api, formatSec } from '../lib/api';
 import { useStudio } from '../context/StudioContext';
@@ -37,6 +39,8 @@ export function VoiceStep() {
     activeProject: project,
     settings,
     busy,
+    playingAudioId,
+    togglePlayAudio,
     generateVoiceForActive,
     updateProjectState,
     setActiveView,
@@ -61,6 +65,9 @@ export function VoiceStep() {
   const [vocalMastering, setVocalMastering] = useState(project.voiceConfig.vocalMastering);
   const [showProEq, setShowProEq] = useState(false);
   const [generatingLyria, setGeneratingLyria] = useState(false);
+  const [auditioningId, setAuditioningId] = useState<string | null>(null);
+  const [customPreviewText, setCustomPreviewText] = useState('');
+  const [previewNotice, setPreviewNotice] = useState<string | null>(null);
 
   useEffect(() => {
     api.listVoices().then((r) => setVoices(r.voices)).catch(() => {});
@@ -160,6 +167,33 @@ export function VoiceStep() {
 
   const selectedVoiceObj = voices.find((v) => v.id === voiceId);
 
+  async function handlePreviewVoice(v: VoiceOption) {
+    const previewKey = `voice-preview-${v.id}-${outputLanguage}`;
+    if (playingAudioId === previewKey) {
+      togglePlayAudio(previewKey, '');
+      return;
+    }
+    setAuditioningId(v.id);
+    setPreviewNotice(null);
+    try {
+      const res = await api.previewVoice({
+        engine: v.engine,
+        voiceId: v.id,
+        outputLanguage,
+        rate,
+        pitch,
+        stylePrompt,
+        customText: customPreviewText.trim() || undefined,
+      });
+      if (res.notice) setPreviewNotice(res.notice);
+      togglePlayAudio(previewKey, res.audioUrl);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Không phát được bản nghe thử giọng đọc', 'error');
+    } finally {
+      setAuditioningId(null);
+    }
+  }
+
   return (
     <div className="space-y-6 w-full min-w-0">
       {/* Engine & Voice Selection */}
@@ -229,21 +263,42 @@ export function VoiceStep() {
           </div>
         </div>
 
+        {/* Custom Audition Line + Voice Notice */}
+        <div className="space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <input
+              type="text"
+              value={customPreviewText}
+              onChange={(e) => setCustomPreviewText(e.target.value)}
+              placeholder="Câu thoại thử giọng (để trống sẽ tự đọc mẫu theo ngôn ngữ đang chọn)..."
+              className="apple-input flex-1 min-w-0 px-3.5 py-2 text-xs"
+            />
+          </div>
+          {previewNotice && (
+            <div className="text-[11px] text-[var(--accent-amber)] bg-[var(--accent-amber-soft)] px-3 py-1.5 rounded-xl font-medium">
+              {previewNotice}
+            </div>
+          )}
+        </div>
+
         {/* Voice Persona Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {filteredVoices.map((v) => {
             const active = voiceId === v.id;
+            const previewKey = `voice-preview-${v.id}-${outputLanguage}`;
+            const isPlayingThis = playingAudioId === previewKey;
+            const isLoadingThis = auditioningId === v.id;
             return (
               <motion.div
                 key={v.id}
                 whileHover={{ y: -2 }}
-                whileTap={{ scale: 0.98 }}
+                whileTap={{ scale: 0.985 }}
                 transition={SPRING_SNAPPY}
                 onClick={() => {
                   setVoiceId(v.id);
                   saveVoicePatch({ voiceId: v.id, voiceLabel: v.label });
                 }}
-                className={`relative p-4 rounded-2xl cursor-pointer transition-colors border ${
+                className={`relative p-4 rounded-2xl cursor-pointer transition-colors border flex flex-col justify-between gap-2.5 ${
                   active
                     ? 'border-transparent bg-[var(--accent-blue-soft)]'
                     : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] hover:border-[var(--border-strong)]'
@@ -256,18 +311,57 @@ export function VoiceStep() {
                     className="absolute inset-0 rounded-2xl border-2 border-[var(--accent-blue)] pointer-events-none"
                   />
                 )}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
-                    <AnimatedVoiceWave active={active} />
-                    <span className="truncate">{v.label}</span>
-                  </span>
-                  <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--text-secondary)] shrink-0">
-                    {v.badge}
-                  </span>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate">
+                      <AnimatedVoiceWave active={active || isPlayingThis} />
+                      <span className="truncate">{v.label}</span>
+                    </span>
+                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--text-secondary)] shrink-0">
+                      {v.badge}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)] mt-1.5 leading-relaxed">
+                    {v.description}
+                  </p>
                 </div>
-                <p className="text-xs text-[var(--text-secondary)] mt-1.5 leading-relaxed">
-                  {v.description}
-                </p>
+
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-hairline)]">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlePreviewVoice(v);
+                    }}
+                    disabled={isLoadingThis}
+                    className={`px-3 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                      isPlayingThis
+                        ? 'bg-[var(--accent-blue)] text-white shadow-sm'
+                        : 'bg-[var(--bg-surface)] hover:bg-[var(--border-hairline)] text-[var(--text-primary)] border border-[var(--border-hairline)]'
+                    }`}
+                  >
+                    {isLoadingThis ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : isPlayingThis ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-[var(--accent-blue)]" />
+                    )}
+                    <span>
+                      {isLoadingThis
+                        ? 'Đang tạo mẫu...'
+                        : isPlayingThis
+                          ? 'Dừng nghe thử'
+                          : 'Nghe thử giọng'}
+                    </span>
+                  </button>
+
+                  {active && (
+                    <span className="text-[10.5px] font-bold text-[var(--accent-blue)]">
+                      ✓ Đang chọn
+                    </span>
+                  )}
+                </div>
               </motion.div>
             );
           })}

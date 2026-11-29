@@ -283,6 +283,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       displayName: String(rawProf.displayName),
       avatarEmoji: String(rawProf.avatarEmoji || '🎬'),
       avatarColor: String(rawProf.avatarColor || '#0071E3'),
+      avatarUrl: rawProf.avatarUrl ? String(rawProf.avatarUrl) : undefined,
       role: String(rawProf.role || 'Creator Studio'),
       bio: String(rawProf.bio || ''),
       lastSeenAt: new Date().toISOString(),
@@ -466,8 +467,12 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
 
     const rawTopic = String(rawMsg.topic || 'showcase') as CommunityPostTopic;
     const topic: CommunityPostTopic = ALLOWED_TOPICS.includes(rawTopic) ? rawTopic : 'showcase';
-    const sourceMode =
-      rawMsg.sourceMode === 'screen' || rawMsg.sourceMode === 'demo' ? rawMsg.sourceMode : 'camera';
+    const sourceMode: LiveStreamSession['sourceMode'] =
+      rawMsg.sourceMode === 'screen' ||
+      rawMsg.sourceMode === 'screen_cam' ||
+      rawMsg.sourceMode === 'demo'
+        ? rawMsg.sourceMode
+        : 'camera';
     const title = String(rawMsg.title || 'Chia sẻ kinh nghiệm làm Review Studio').trim().slice(0, 120);
 
     const session: LiveStreamSession = {
@@ -477,6 +482,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       hostName: conn.profile.displayName,
       hostAvatar: conn.profile.avatarEmoji,
       hostColor: conn.profile.avatarColor,
+      hostAvatarUrl: conn.profile.avatarUrl,
       hostRole: conn.profile.role,
       title: title || 'Livestream Chia Sẻ Kinh Nghiệm',
       topic,
@@ -614,6 +620,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       displayName: conn.profile.displayName,
       avatarEmoji: conn.profile.avatarEmoji,
       avatarColor: conn.profile.avatarColor,
+      avatarUrl: conn.profile.avatarUrl,
       role: conn.profile.role,
       micOn: true,
       camOn: rawMsg.camOn !== false,
@@ -661,6 +668,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       displayName: conn.profile.displayName,
       avatarEmoji: conn.profile.avatarEmoji,
       avatarColor: conn.profile.avatarColor,
+      avatarUrl: conn.profile.avatarUrl,
       role: conn.profile.role,
       micOn: true,
       camOn: rawMsg.camOn !== false,

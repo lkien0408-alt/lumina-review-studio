@@ -69,7 +69,11 @@ import {
   optimizeProjectWithAi,
 } from '../services/scriptService.js';
 import { disconnectTiktok, getTiktokAuthUrl, handleTiktokCallback } from '../services/tiktokService.js';
-import { generateProjectVoiceover, VOICE_CATALOG } from '../services/ttsService.js';
+import {
+  generateProjectVoiceover,
+  generateVoicePreviewSample,
+  VOICE_CATALOG,
+} from '../services/ttsService.js';
 import { disconnectYoutube, getYoutubeAuthUrl, handleYoutubeCallback } from '../services/youtubeService.js';
 
 const upload = multer({
@@ -699,6 +703,15 @@ export function createApiRouter() {
   // Voices & TTS
   router.get('/voices', (_req, res) => {
     res.json({ ok: true, voices: VOICE_CATALOG, languages: LANGUAGE_META });
+  });
+
+  router.post('/voices/preview', async (req, res) => {
+    try {
+      const result = await generateVoicePreviewSample(req.body || {});
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   router.post('/projects/:id/tts/generate', async (req, res) => {

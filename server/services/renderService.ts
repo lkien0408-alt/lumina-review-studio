@@ -211,8 +211,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if (project.visualConfig.showSceneHeadline && s.overlayHeadline?.trim()) {
       const scoreSuffix = s.scoreTag ? `  [${s.scoreTag}]` : '';
       const hl = escapeAssText(`${s.overlayHeadline.trim()}${scoreSuffix}`);
+      const hlEnd = Math.max(s.renderStart + 0.3, s.renderEnd - 0.06);
       assLines.push(
-        `Dialogue: 1,${toAssTime(s.renderStart)},${toAssTime(s.renderEnd)},Headline,,0,0,0,,{\\fad(220,220)}${hl}`,
+        `Dialogue: 1,${toAssTime(s.renderStart)},${toAssTime(hlEnd)},Headline,,0,0,0,,{\\fad(180,150)}${hl}`,
       );
     }
 
@@ -404,21 +405,34 @@ async function renderFinalVideoInternal(project: Project): Promise<{
   const sat = project.proRender?.saturation ?? 1.06;
   const vignetteStr = project.proRender?.vignette ? ',vignette=PI/5' : '';
 
+  // Inputs: 0..timelineScenes.length-1 = per-scene video streams (zero cloned freeze frames!),
+  // timelineScenes.length = voiceover, optional bgm, meme stickers & SFX
+  const ffmpegInputs: string[] = [];
+  let nextInputIdx = 0;
+
   timelineScenes.forEach((scene, idx) => {
     const targetDur = Math.max(0.8, scene.renderEnd - scene.renderStart);
     const clipStart = Math.max(0, Math.min(safeSrcDur - 0.8, scene.clipStart));
-    const clipEnd = Math.min(safeSrcDur, Math.max(clipStart + 0.8, scene.clipEnd));
-    const clipDur = Math.max(0.8, clipEnd - clipStart);
-
-    const speedFactor = targetDur > clipDur ? Math.min(1.45, targetDur / clipDur) : 1.0;
-    const adjustedDur = clipDur * speedFactor;
-    const extraPad = Math.max(0, targetDur - adjustedDur + 0.5);
     const mirrorFilter = project.visualConfig.subtleMirror ? ',hflip' : '';
+    const sceneInIdx = nextInputIdx++;
+
+    if (safeSrcDur >= targetDur + 0.15) {
+      const seekStart = Math.max(0, Math.min(safeSrcDur - targetDur - 0.05, clipStart));
+      ffmpegInputs.push(
+        '-ss',
+        seekStart.toFixed(3),
+        '-t',
+        (targetDur + 0.35).toFixed(3),
+        '-i',
+        project.sourcePath,
+      );
+    } else {
+      // Loop source cleanly when voiceover exceeds source length instead of freezing static last frame
+      ffmpegInputs.push('-stream_loop', '-1', '-i', project.sourcePath);
+    }
 
     let sceneVisualChain =
-      `[0:v]trim=start=${clipStart.toFixed(3)}:end=${clipEnd.toFixed(3)},setpts=(PTS-STARTPTS)*${speedFactor.toFixed(4)}` +
-      (extraPad > 0 ? `,tpad=stop_mode=clone:stop_duration=${extraPad.toFixed(3)}` : '') +
-      `,trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,fps=${fps},setsar=1${mirrorFilter}`;
+      `[${sceneInIdx}:v]fps=${fps},trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,setsar=1${mirrorFilter}`;
 
     if (project.visualConfig.editorialFrame) {
       const fgW = Math.round(((isVertical ? 980 : 1620) * scaleRatio) / 2) * 2;
@@ -441,13 +455,15 @@ async function renderFinalVideoInternal(project: Project): Promise<{
 
     if (includeOrigAudio) {
       filterSteps.push(
-        `[0:a]atrim=start=${clipStart.toFixed(3)}:end=${clipEnd.toFixed(3)},asetpts=PTS-STARTPTS,apad=pad_dur=${targetDur.toFixed(3)},atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS[oa_${idx}]`,
+        `[${sceneInIdx}:a]atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS,apad=pad_dur=${targetDur.toFixed(3)},atrim=duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS[oa_${idx}]`,
       );
       aConcatInputs.push(`[oa_${idx}]`);
     }
   });
 
-  filterSteps.push(`${vConcatInputs.join('')}concat=n=${timelineScenes.length}:v=1:a=0[v_cat]`);
+  filterSteps.push(
+    `${vConcatInputs.join('')}concat=n=${timelineScenes.length}:v=1:a=0,fps=${fps},setpts=PTS-STARTPTS[v_cat]`,
+  );
 
   const hasAnyMemeText = timelineScenes.some((s) => Boolean(s.memeText?.trim()));
   const useAss =
@@ -462,9 +478,9 @@ async function renderFinalVideoInternal(project: Project): Promise<{
     currentVideoLabel = 'v_ass';
   }
 
-  // Inputs: 0 = source, 1 = voiceover, optional 2 = BGM, then meme stickers & SFX
-  const ffmpegInputs = ['-i', project.sourcePath, '-i', project.fullVoiceoverPath];
-  let nextInputIdx = 2;
+  const voiceInputIdx = nextInputIdx++;
+  ffmpegInputs.push('-i', project.fullVoiceoverPath);
+
   let bgmInputIdx = -1;
   if (bgmPath) {
     ffmpegInputs.push('-stream_loop', '-1', '-i', bgmPath);
@@ -523,7 +539,7 @@ async function renderFinalVideoInternal(project: Project): Promise<{
 
   // Audio Mixing Graph
   const voiceVol = project.mixConfig.voiceVolume ?? 1.0;
-  filterSteps.push(`[1:a]volume=${voiceVol.toFixed(2)}[voice_main]`);
+  filterSteps.push(`[${voiceInputIdx}:a]volume=${voiceVol.toFixed(2)}[voice_main]`);
   const mixInputs: string[] = ['[voice_main]'];
 
   if (bgmInputIdx >= 0) {
@@ -626,6 +642,10 @@ async function renderFinalVideoInternal(project: Project): Promise<{
       '-map',
       '[a_final]',
       ...encoderArgs,
+      '-r',
+      String(fps),
+      '-fps_mode',
+      'cfr',
       '-pix_fmt',
       'yuv420p',
       '-c:a',

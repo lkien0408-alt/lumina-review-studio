@@ -74,6 +74,7 @@ export const communityApi = {
     authorName: string;
     authorAvatar: string;
     authorColor: string;
+    authorAvatarUrl?: string;
     authorRole: string;
     topic: CommunityPostTopic;
     content: string;
@@ -122,6 +123,7 @@ export const communityApi = {
       authorName: string;
       authorAvatar: string;
       authorColor: string;
+      authorAvatarUrl?: string;
       authorRole: string;
       content: string;
     },

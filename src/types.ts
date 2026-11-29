@@ -467,11 +467,28 @@ export type CommunityTopic = 'all' | 'ypp' | 'script' | 'editing' | 'showcase' |
 export type CommunityPostTopic = Exclude<CommunityTopic, 'all'>;
 export type ReactionType = 'like' | 'love' | 'fire' | 'haha' | 'insightful';
 
+export interface AuthUser {
+  userId: string;
+  username: string;
+  email: string;
+  displayName: string;
+  role: string;
+  bio: string;
+  avatarEmoji: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  coverGradient: string;
+  isGuest: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
 export interface CommunityProfile {
   userId: string;
   displayName: string;
   avatarEmoji: string;
   avatarColor: string;
+  avatarUrl?: string;
   role: string;
   bio: string;
   lastSeenAt: string;
@@ -505,6 +522,7 @@ export interface CommunityComment {
   authorName: string;
   authorAvatar: string;
   authorColor: string;
+  authorAvatarUrl?: string;
   authorRole: string;
   content: string;
   likes: string[];
@@ -517,6 +535,7 @@ export interface CommunityPost {
   authorName: string;
   authorAvatar: string;
   authorColor: string;
+  authorAvatarUrl?: string;
   authorRole: string;
   topic: CommunityPostTopic;
   content: string;
@@ -560,10 +579,11 @@ export interface LiveStreamSession {
   hostName: string;
   hostAvatar: string;
   hostColor: string;
+  hostAvatarUrl?: string;
   hostRole: string;
   title: string;
   topic: CommunityPostTopic;
-  sourceMode: 'camera' | 'screen' | 'demo';
+  sourceMode: 'camera' | 'screen' | 'screen_cam' | 'demo';
   viewerCount: number;
   startedAt: string;
   recentMessages: LiveChatMessage[];
@@ -575,6 +595,7 @@ export interface GroupRoomParticipant {
   displayName: string;
   avatarEmoji: string;
   avatarColor: string;
+  avatarUrl?: string;
   role: string;
   micOn: boolean;
   camOn: boolean;

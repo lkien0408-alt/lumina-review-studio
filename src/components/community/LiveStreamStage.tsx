@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Camera,
   Eye,
+  Loader2,
   Mic,
   MicOff,
   MonitorUp,
+  PictureInPicture2,
   Radio,
+  RefreshCw,
   Send,
   Sparkles,
   Video,
@@ -14,14 +18,37 @@ import {
   X,
 } from 'lucide-react';
 import { useCommunity } from '../../context/CommunityContext';
+import {
+  acquireScreenWithMic,
+  acquireUserMedia,
+  createDemoLiveStream,
+  createPipLiveStream,
+  listMediaDevices,
+  stopMediaStream,
+} from '../../lib/webrtc';
 import { COMMUNITY_TOPICS, type CommunityPostTopic } from '../../types';
 import { SPRING_SNAPPY } from '../MotionPrimitives';
 import { StreamVideo } from './StreamVideo';
 
+type LiveSourceMode = 'camera' | 'screen' | 'screen_cam' | 'demo';
+
 const LIVE_REACTIONS = ['❤️', '🔥', '👏', '😂', '💡'];
+
+const SOURCE_MODES: Array<{
+  id: LiveSourceMode;
+  label: string;
+  desc: string;
+  icon: typeof Camera;
+}> = [
+  { id: 'camera', label: 'Camera', desc: 'Webcam trực tiếp', icon: Camera },
+  { id: 'screen', label: 'Màn hình', desc: 'Chia sẻ Studio/Web', icon: MonitorUp },
+  { id: 'screen_cam', label: 'Màn + Cam', desc: 'Màn hình + Cam PiP', icon: PictureInPicture2 },
+  { id: 'demo', label: 'Demo Live', desc: 'Luồng Studio 24fps', icon: Sparkles },
+];
 
 export function LiveStreamStage() {
   const {
+    profile,
     hostingLive,
     hostLocalStream,
     hostMicOn,
@@ -31,6 +58,8 @@ export function LiveStreamStage() {
     liveReactionBursts,
     liveLauncherOpen,
     setLiveLauncherOpen,
+    liveError,
+    setLiveError,
     startLiveStream,
     switchLiveSource,
     toggleLiveMic,
@@ -44,14 +73,56 @@ export function LiveStreamStage() {
 
   const [title, setTitle] = useState('Chia sẻ bí quyết làm Video Review YPP 95+');
   const [topic, setTopic] = useState<CommunityPostTopic>('showcase');
-  const [sourceMode, setSourceMode] = useState<'camera' | 'screen' | 'demo'>('demo');
+  const [sourceMode, setSourceMode] = useState<LiveSourceMode>('camera');
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [selectedCamId, setSelectedCamId] = useState<string>('');
+  const [selectedMicId, setSelectedMicId] = useState<string>('');
+  const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
+  const [testingPreview, setTestingPreview] = useState(false);
+
   const [chatText, setChatText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [shareRecapOnEnd, setShareRecapOnEnd] = useState(true);
 
+  const previewStreamRef = useRef<MediaStream | null>(null);
+  const previewCleanupRef = useRef<(() => void) | null>(null);
+
   const activeSession = hostingLive || watchingLive;
   const isHost = Boolean(hostingLive);
   const activeStream = isHost ? hostLocalStream : viewerRemoteStream;
+
+  function clearPreview(keepStream = false) {
+    if (!keepStream) {
+      if (previewCleanupRef.current) {
+        previewCleanupRef.current();
+      }
+      stopMediaStream(previewStreamRef.current);
+    }
+    previewCleanupRef.current = null;
+    previewStreamRef.current = null;
+    setPreviewStream(null);
+  }
+
+  useEffect(() => {
+    if (!liveLauncherOpen) {
+      clearPreview(false);
+      setLiveError(null);
+      return;
+    }
+    listMediaDevices().then(({ cameras: cams, mics: microphones }) => {
+      setCameras(cams);
+      setMics(microphones);
+      if (cams[0]?.deviceId && !selectedCamId) setSelectedCamId(cams[0].deviceId);
+      if (microphones[0]?.deviceId && !selectedMicId) setSelectedMicId(microphones[0].deviceId);
+    });
+  }, [liveLauncherOpen]);
+
+  useEffect(() => {
+    return () => {
+      clearPreview(false);
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeSession?.startedAt) {
@@ -65,11 +136,65 @@ export function LiveStreamStage() {
     return () => window.clearInterval(t);
   }, [activeSession?.startedAt]);
 
+  async function handleTestSource(modeOverride?: LiveSourceMode) {
+    const mode = modeOverride || sourceMode;
+    setSourceMode(mode);
+    setLiveError(null);
+    setTestingPreview(true);
+    clearPreview(false);
+    try {
+      let stream: MediaStream;
+      if (mode === 'screen') {
+        stream = await acquireScreenWithMic(selectedMicId || undefined);
+      } else if (mode === 'screen_cam') {
+        const screenS = await acquireScreenWithMic(selectedMicId || undefined);
+        const camS = await acquireUserMedia({
+          video: true,
+          audio: true,
+          videoDeviceId: selectedCamId || undefined,
+          audioDeviceId: selectedMicId || undefined,
+        });
+        const pip = createPipLiveStream(screenS, camS, profile.displayName);
+        previewCleanupRef.current = pip.cleanup;
+        stream = pip.stream;
+      } else if (mode === 'demo') {
+        const demo = createDemoLiveStream(title, profile.displayName);
+        previewCleanupRef.current = demo.cleanup;
+        stream = demo.stream;
+      } else {
+        stream = await acquireUserMedia({
+          video: true,
+          audio: true,
+          videoDeviceId: selectedCamId || undefined,
+          audioDeviceId: selectedMicId || undefined,
+        });
+      }
+
+      previewStreamRef.current = stream;
+      setPreviewStream(stream);
+      const devs = await listMediaDevices();
+      setCameras(devs.cameras);
+      setMics(devs.mics);
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Không mở được nguồn phát xem trước.');
+    } finally {
+      setTestingPreview(false);
+    }
+  }
+
   async function handleStartLive() {
+    const readyStream = previewStreamRef.current;
+    const readyCleanup = previewCleanupRef.current;
+    // Hand stream & cleanup ownership cleanly to CommunityContext if already tested
+    clearPreview(Boolean(readyStream));
     await startLiveStream({
       title: title.trim() || 'Livestream Chia Sẻ Kinh Nghiệm',
       topic,
       sourceMode,
+      videoDeviceId: selectedCamId || undefined,
+      audioDeviceId: selectedMicId || undefined,
+      preAcquiredStream: readyStream,
+      preAcquiredCleanup: readyCleanup,
     });
   }
 
@@ -89,33 +214,33 @@ export function LiveStreamStage() {
 
   return (
     <>
-      {/* Go Live Setup Modal */}
+      {/* Go Live Setup Launcher Modal */}
       <AnimatePresence>
         {liveLauncherOpen && !activeSession && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
             onClick={() => setLiveLauncherOpen(false)}
           >
             <motion.div
-              initial={{ scale: 0.94, y: 12 }}
+              initial={{ scale: 0.94, y: 14 }}
               animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.94, y: 12 }}
+              exit={{ scale: 0.94, y: 14 }}
               transition={SPRING_SNAPPY}
               onClick={(e) => e.stopPropagation()}
-              className="apple-card w-full max-w-md p-5 space-y-4 shadow-[var(--shadow-float)]"
+              className="apple-card w-full max-w-2xl p-5 space-y-4 shadow-[var(--shadow-float)] my-auto"
             >
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="w-8 h-8 rounded-full bg-[#EF4444]/15 text-[#EF4444] flex items-center justify-center">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-full bg-[#EF4444]/15 text-[#EF4444] flex items-center justify-center shrink-0">
                     <Radio className="w-4 h-4" />
                   </span>
                   <div>
-                    <h3 className="text-sm font-bold">Bắt Đầu Livestream Chia Sẻ</h3>
+                    <h3 className="text-sm font-bold">Phòng Chuẩn Bị Phát Livestream</h3>
                     <p className="text-[11px] text-[var(--text-secondary)]">
-                      Phát trực tiếp WebRTC P2P cho mọi creator đang trực tuyến
+                      Kiểm tra Camera, Micro hoặc Chia sẻ Màn hình trước khi lên sóng WebRTC
                     </p>
                   </div>
                 </div>
@@ -128,69 +253,173 @@ export function LiveStreamStage() {
                 </button>
               </div>
 
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
-                    Tiêu đề buổi Livestream
-                  </label>
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="VD: Chấm điểm YPP & sửa kịch bản trực tiếp..."
-                    className="apple-input w-full px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
-                    Chủ đề thảo luận
-                  </label>
-                  <select
-                    value={topic}
-                    onChange={(e) => setTopic(e.target.value as CommunityPostTopic)}
-                    className="apple-input w-full px-3 py-2 text-xs font-medium"
-                  >
-                    {COMMUNITY_TOPICS.filter((t) => t.id !== 'all').map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.emoji} {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Nguồn phát Video
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {[
-                      { id: 'camera' as const, label: 'Camera', icon: Camera },
-                      { id: 'screen' as const, label: 'Màn hình', icon: MonitorUp },
-                      { id: 'demo' as const, label: 'Demo Live', icon: Sparkles },
-                    ].map((opt) => {
-                      const Icon = opt.icon;
-                      const active = sourceMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setSourceMode(opt.id)}
-                          className={`p-2.5 rounded-2xl border text-xs font-semibold flex flex-col items-center gap-1.5 transition-colors ${
-                            active
-                              ? 'border-[#EF4444] bg-[#EF4444]/10 text-[#EF4444]'
-                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4" />
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                {/* Left: Live Source Preview Monitor */}
+                <div className="md:col-span-6 space-y-2.5">
+                  <div className="relative aspect-video rounded-2xl overflow-hidden bg-slate-950 border border-[var(--border-hairline)] flex items-center justify-center">
+                    {previewStream ? (
+                      <StreamVideo
+                        stream={previewStream}
+                        muted
+                        mirrored={sourceMode === 'camera'}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="text-center p-4 space-y-2 text-white/75">
+                        <Video className="w-7 h-7 mx-auto opacity-75" />
+                        <p className="text-[11px] leading-relaxed">
+                          Bấm <strong>Kiểm tra nguồn phát</strong> để xem trước hình ảnh hoặc cấp quyền trình duyệt trước khi Live.
+                        </p>
+                      </div>
+                    )}
+                    {testingPreview && (
+                      <div className="absolute inset-0 bg-black/60 flex items-center justify-center gap-2 text-white text-xs font-semibold">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Đang mở thiết bị...</span>
+                      </div>
+                    )}
                   </div>
-                  <p className="text-[10.5px] text-[var(--text-tertiary)] mt-1.5">
-                    Chọn <strong>Demo Live</strong> nếu máy không gắn webcam để phát luồng Canvas P2P mượt 24fps.
-                  </p>
+
+                  <button
+                    type="button"
+                    disabled={testingPreview}
+                    onClick={() => handleTestSource()}
+                    className="apple-btn-secondary w-full py-2 text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>
+                      {previewStream ? 'Đổi / Kiểm Tra Lại Nguồn' : `Kiểm Tra ${SOURCE_MODES.find((s) => s.id === sourceMode)?.label}`}
+                    </span>
+                  </button>
+
+                  {liveError && (
+                    <div className="p-3 rounded-xl bg-[var(--accent-red-soft)] border border-[var(--accent-red)]/30 space-y-2">
+                      <div className="flex items-start gap-2 text-[11px] text-[var(--accent-red)] font-medium">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{liveError}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleTestSource('screen')}
+                          className="px-2.5 py-1 rounded-full bg-[var(--bg-surface)] text-[10.5px] font-semibold"
+                        >
+                          Thử Chia sẻ Màn hình
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTestSource('demo')}
+                          className="px-2.5 py-1 rounded-full bg-[var(--bg-surface)] text-[10.5px] font-semibold"
+                        >
+                          Dùng Studio Demo Live
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right: Title, Topic & Device Settings */}
+                <div className="md:col-span-6 space-y-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                      Tiêu đề buổi Livestream
+                    </label>
+                    <input
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="VD: Chấm điểm YPP & sửa kịch bản trực tiếp..."
+                      className="apple-input w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                      Chủ đề thảo luận
+                    </label>
+                    <select
+                      value={topic}
+                      onChange={(e) => setTopic(e.target.value as CommunityPostTopic)}
+                      className="apple-input w-full px-3 py-2 text-xs font-medium"
+                    >
+                      {COMMUNITY_TOPICS.filter((t) => t.id !== 'all').map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.emoji} {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
+                      Nguồn phát Video
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {SOURCE_MODES.map((opt) => {
+                        const Icon = opt.icon;
+                        const active = sourceMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setSourceMode(opt.id);
+                              setLiveError(null);
+                            }}
+                            className={`p-2 rounded-xl border text-left transition-colors flex items-center gap-2 ${
+                              active
+                                ? 'border-[#EF4444] bg-[#EF4444]/10 text-[#EF4444]'
+                                : 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold leading-tight">{opt.label}</div>
+                              <div className="text-[9.5px] opacity-80 truncate">{opt.desc}</div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {(sourceMode === 'camera' || sourceMode === 'screen_cam') && cameras.length > 0 && (
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Chọn Camera
+                      </label>
+                      <select
+                        value={selectedCamId}
+                        onChange={(e) => setSelectedCamId(e.target.value)}
+                        className="apple-input w-full px-2.5 py-1.5 text-[11px]"
+                      >
+                        {cameras.map((c, idx) => (
+                          <option key={c.deviceId || idx} value={c.deviceId}>
+                            {c.label || `Camera ${idx + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {sourceMode !== 'demo' && mics.length > 0 && (
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Chọn Microphone
+                      </label>
+                      <select
+                        value={selectedMicId}
+                        onChange={(e) => setSelectedMicId(e.target.value)}
+                        className="apple-input w-full px-2.5 py-1.5 text-[11px]"
+                      >
+                        {mics.map((m, idx) => (
+                          <option key={m.deviceId || idx} value={m.deviceId}>
+                            {m.label || `Microphone ${idx + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -214,7 +443,7 @@ export function LiveStreamStage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md text-white flex flex-col"
+            className="fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-md text-white flex flex-col"
           >
             {/* Theater Top Bar */}
             <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
@@ -257,9 +486,25 @@ export function LiveStreamStage() {
               </div>
             </div>
 
+            {/* Inline Live Error Banner (if switching source failed) */}
+            {liveError && (
+              <div className="px-4 py-2 bg-red-600/90 text-white text-xs flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{liveError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLiveError(null)}
+                  className="text-white/80 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {/* Video + Live Chat Split */}
             <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
-              {/* Video Stage */}
               <div className="lg:col-span-8 relative bg-black flex flex-col justify-between min-h-[260px]">
                 <div className="flex-1 relative flex items-center justify-center overflow-hidden">
                   {activeStream ? (
@@ -299,10 +544,10 @@ export function LiveStreamStage() {
                   </div>
                 </div>
 
-                {/* Bottom Interactive Controls */}
-                <div className="px-4 py-2.5 bg-black/70 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+                {/* Host Source Switcher & Interactive Controls */}
+                <div className="px-4 py-2.5 bg-black/75 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
                   {isHost ? (
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={toggleLiveMic}
@@ -311,7 +556,7 @@ export function LiveStreamStage() {
                         }`}
                       >
                         {hostMicOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-                        <span>{hostMicOn ? 'Mic Bật' : 'Mic Tắt'}</span>
+                        <span>{hostMicOn ? 'Mic' : 'Tắt Mic'}</span>
                       </button>
 
                       <button
@@ -322,29 +567,41 @@ export function LiveStreamStage() {
                         }`}
                       >
                         {hostCamOn ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5" />}
-                        <span>{hostCamOn ? 'Hình Bật' : 'Hình Tắt'}</span>
+                        <span>{hostCamOn ? 'Hình' : 'Tắt Hình'}</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          switchLiveSource(activeSession.sourceMode === 'screen' ? 'demo' : 'screen')
-                        }
-                        className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold flex items-center gap-1.5"
-                      >
-                        <MonitorUp className="w-3.5 h-3.5" />
-                        <span>
-                          {activeSession.sourceMode === 'screen' ? 'Về Studio Demo' : 'Share Màn hình'}
-                        </span>
-                      </button>
+                      {SOURCE_MODES.map((m) => {
+                        const Icon = m.icon;
+                        const active = activeSession.sourceMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              switchLiveSource(m.id, {
+                                videoDeviceId: selectedCamId || undefined,
+                                audioDeviceId: selectedMicId || undefined,
+                              })
+                            }
+                            className={`px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                              active
+                                ? 'bg-[var(--accent-blue)] text-white'
+                                : 'bg-white/10 hover:bg-white/20 text-white/85'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            <span>{m.label}</span>
+                          </button>
+                        );
+                      })}
 
-                      <label className="text-[11px] text-white/80 flex items-center gap-1.5 ml-1">
+                      <label className="text-[11px] text-white/75 flex items-center gap-1.5 ml-1">
                         <input
                           type="checkbox"
                           checked={shareRecapOnEnd}
                           onChange={(e) => setShareRecapOnEnd(e.target.checked)}
                         />
-                        <span>Đăng tóm tắt lên Bảng Tin khi tắt</span>
+                        <span>Đăng tóm tắt</span>
                       </label>
                     </div>
                   ) : (

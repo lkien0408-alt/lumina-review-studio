@@ -94,12 +94,20 @@ export function MessengerDock() {
             <div className="px-3.5 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 bg-[var(--bg-surface)]/80">
               <div className="flex items-center gap-2 min-w-0">
                 {dmKnownPeer ? (
-                  <div
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-sm text-white shrink-0"
-                    style={{ backgroundColor: dmKnownPeer.avatarColor }}
-                  >
-                    {dmKnownPeer.avatarEmoji}
-                  </div>
+                  dmKnownPeer.avatarUrl ? (
+                    <img
+                      src={dmKnownPeer.avatarUrl}
+                      alt={dmKnownPeer.displayName}
+                      className="w-8 h-8 rounded-full object-cover shrink-0"
+                    />
+                  ) : (
+                    <div
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-sm text-white shrink-0"
+                      style={{ backgroundColor: dmKnownPeer.avatarColor }}
+                    >
+                      {dmKnownPeer.avatarEmoji}
+                    </div>
+                  )
                 ) : (
                   <div className="w-8 h-8 rounded-full bg-[var(--accent-blue)] text-white flex items-center justify-center shrink-0">
                     <MessageCircle className="w-4 h-4" />

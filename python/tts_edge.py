@@ -22,7 +22,7 @@ EMOTION_OFFSETS = {
 }
 
 GTTS_LANG_MAP = {
-    "vi-VN": ("vi", "com.vn"),
+    "vi-VN": ("vi", "com"),
     "en-US": ("en", "com"),
     "en-GB": ("en", "co.uk"),
     "zh-CN": ("zh-CN", "com"),
@@ -56,9 +56,19 @@ def clean_narration_for_edge(text: str) -> str:
 def synth_with_gtts(text: str, lang_code: str, out_path: Path) -> None:
     from gtts import gTTS
 
-    lang, tld = GTTS_LANG_MAP.get(lang_code, ("vi", "com.vn"))
-    tts = gTTS(text=text, lang=lang, tld=tld)
-    tts.save(str(out_path))
+    lang, tld = GTTS_LANG_MAP.get(lang_code, ("vi", "com"))
+    tlds = [tld] if tld == "com" else [tld, "com"]
+    last_exc: Exception | None = None
+    for candidate_tld in tlds:
+        try:
+            tts = gTTS(text=text, lang=lang, tld=candidate_tld)
+            tts.save(str(out_path))
+            if out_path.exists() and out_path.stat().st_size > 0:
+                return
+        except Exception as exc:
+            last_exc = exc
+    if last_exc:
+        raise last_exc
 
 
 async def _fetch_edge_audio(

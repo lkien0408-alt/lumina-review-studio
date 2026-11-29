@@ -5,8 +5,10 @@ import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { createApiRouter } from './routes/api.js';
+import { createAuthRouter } from './routes/authRoutes.js';
 import { createCommunityRouter } from './routes/communityRoutes.js';
 import { startAutoPilotScheduler } from './services/autopilotService.js';
+import { ensureAuthDirectories } from './services/authService.js';
 import { attachCommunityWebSocket } from './services/communityRealtime.js';
 import { ensureCommunityDirectories } from './services/communityStore.js';
 import { startPublishScheduler } from './services/schedulerService.js';
@@ -14,6 +16,7 @@ import { DATA_DIR, ensureDirectories, ROOT_DIR } from './store.js';
 
 ensureDirectories();
 ensureCommunityDirectories();
+ensureAuthDirectories();
 
 const app = express();
 const PORT = Number(process.env.PORT || 4310);
@@ -35,6 +38,7 @@ app.use(
 );
 
 app.use('/api/community', createCommunityRouter());
+app.use('/api/auth', createAuthRouter());
 app.use('/api', createApiRouter());
 
 // Serve built React frontend if available

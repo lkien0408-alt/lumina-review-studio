@@ -85,6 +85,7 @@ export function createCommunityRouter(): express.Router {
       displayName: String(body.displayName),
       avatarEmoji: String(body.avatarEmoji || '🎬'),
       avatarColor: String(body.avatarColor || '#0071E3'),
+      avatarUrl: body.avatarUrl ? String(body.avatarUrl) : undefined,
       role: String(body.role || 'Creator Studio'),
       bio: String(body.bio || ''),
       lastSeenAt: new Date().toISOString(),
@@ -106,6 +107,7 @@ export function createCommunityRouter(): express.Router {
       authorName?: string;
       authorAvatar?: string;
       authorColor?: string;
+      authorAvatarUrl?: string;
       authorRole?: string;
       topic?: CommunityPostTopic;
       content?: string;
@@ -133,6 +135,7 @@ export function createCommunityRouter(): express.Router {
       authorName: String(body.authorName),
       authorAvatar: String(body.authorAvatar || '🎬'),
       authorColor: String(body.authorColor || '#0071E3'),
+      authorAvatarUrl: body.authorAvatarUrl ? String(body.authorAvatarUrl) : undefined,
       authorRole: String(body.authorRole || 'Creator Studio'),
       topic,
       content,
@@ -205,6 +208,7 @@ export function createCommunityRouter(): express.Router {
       authorName?: string;
       authorAvatar?: string;
       authorColor?: string;
+      authorAvatarUrl?: string;
       authorRole?: string;
       content?: string;
     };
@@ -219,6 +223,7 @@ export function createCommunityRouter(): express.Router {
       authorName: String(body.authorName),
       authorAvatar: String(body.authorAvatar || '🎬'),
       authorColor: String(body.authorColor || '#0071E3'),
+      authorAvatarUrl: body.authorAvatarUrl ? String(body.authorAvatarUrl) : undefined,
       authorRole: String(body.authorRole || 'Creator Studio'),
       content,
     });

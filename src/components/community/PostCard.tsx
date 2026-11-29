@@ -124,12 +124,20 @@ export function PostCard({ post }: { post: CommunityPost }) {
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="relative shrink-0">
-            <div
-              className="w-10 h-10 rounded-full flex items-center justify-center text-lg text-white shadow-sm select-none"
-              style={{ backgroundColor: post.authorColor }}
-            >
-              {post.authorAvatar}
-            </div>
+            {post.authorAvatarUrl ? (
+              <img
+                src={post.authorAvatarUrl}
+                alt={post.authorName}
+                className="w-10 h-10 rounded-full object-cover shadow-sm"
+              />
+            ) : (
+              <div
+                className="w-10 h-10 rounded-full flex items-center justify-center text-lg text-white shadow-sm select-none"
+                style={{ backgroundColor: post.authorColor }}
+              >
+                {post.authorAvatar}
+              </div>
+            )}
             {authorOnline && (
               <span
                 className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[var(--bg-surface)]"
@@ -181,6 +189,7 @@ export function PostCard({ post }: { post: CommunityPost }) {
                     displayName: post.authorName,
                     avatarEmoji: post.authorAvatar,
                     avatarColor: post.authorColor,
+                    avatarUrl: post.authorAvatarUrl,
                     role: post.authorRole,
                     bio: '',
                     lastSeenAt: post.createdAt,
@@ -459,12 +468,20 @@ export function PostCard({ post }: { post: CommunityPost }) {
             return (
               <div key={c.id} className="space-y-2">
                 <div className="flex items-start gap-2.5">
-                  <div
-                    className="w-7 h-7 rounded-full flex items-center justify-center text-xs text-white shrink-0 mt-0.5"
-                    style={{ backgroundColor: c.authorColor }}
-                  >
-                    {c.authorAvatar}
-                  </div>
+                  {c.authorAvatarUrl ? (
+                    <img
+                      src={c.authorAvatarUrl}
+                      alt={c.authorName}
+                      className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5"
+                    />
+                  ) : (
+                    <div
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-xs text-white shrink-0 mt-0.5"
+                      style={{ backgroundColor: c.authorColor }}
+                    >
+                      {c.authorAvatar}
+                    </div>
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="apple-inset px-3 py-2 inline-block max-w-full">
                       <div className="flex items-center gap-1.5">

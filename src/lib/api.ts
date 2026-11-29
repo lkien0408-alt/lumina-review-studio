@@ -320,6 +320,28 @@ export const api = {
 
   listVoices: () => requestJson<{ ok: boolean; voices: VoiceOption[] }>('/api/voices'),
 
+  previewVoice: (body: {
+    engine?: TtsEngine;
+    voiceId?: string;
+    outputLanguage?: OutputLanguage;
+    rate?: string;
+    pitch?: string;
+    stylePrompt?: string;
+    customText?: string;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      audioUrl: string;
+      engineUsed: TtsEngine;
+      voiceUsed: string;
+      cached: boolean;
+      notice?: string;
+    }>('/api/voices/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
   generateTts: (
     id: string,
     voiceConfig?: Partial<Project['voiceConfig']>,

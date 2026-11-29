@@ -1,4 +1,4 @@
-import { useState, type MouseEvent, type ReactNode } from 'react';
+import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, ChevronDown, Moon, Sun } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type OutputLanguage } from '../types';
@@ -6,6 +6,86 @@ import { LANGUAGE_OPTIONS, type OutputLanguage } from '../types';
 export const SPRING_SNAPPY = { type: 'spring' as const, stiffness: 520, damping: 36, mass: 0.8 };
 export const SPRING_SILKY = { type: 'spring' as const, stiffness: 340, damping: 30, mass: 0.9 };
 export const EASE_APPLE = [0.22, 1, 0.36, 1] as const;
+
+export function SpotlightCard({
+  children,
+  className = '',
+  onClick,
+}: {
+  children: ReactNode;
+  className?: string;
+  onClick?: () => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+    el.style.setProperty('--my', `${e.clientY - rect.top}px`);
+  };
+
+  return (
+    <motion.div
+      ref={ref}
+      onPointerMove={handlePointerMove}
+      whileHover={{ y: -2 }}
+      transition={SPRING_SNAPPY}
+      onClick={onClick}
+      className={`apple-card cinema-spotlight ${className}`.trim()}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+export function StaggerGroup({
+  children,
+  className = '',
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <motion.div
+      initial="hidden"
+      animate="visible"
+      variants={{
+        hidden: {},
+        visible: { transition: { staggerChildren: 0.045 } },
+      }}
+      className={className}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+export function StaggerItem({
+  children,
+  className = '',
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <motion.div
+      variants={{
+        hidden: { opacity: 0, y: 10, scale: 0.985 },
+        visible: {
+          opacity: 1,
+          y: 0,
+          scale: 1,
+          transition: { duration: 0.24, ease: EASE_APPLE },
+        },
+      }}
+      className={className}
+    >
+      {children}
+    </motion.div>
+  );
+}
 
 interface FluidPageStageProps {
   viewKey: string;

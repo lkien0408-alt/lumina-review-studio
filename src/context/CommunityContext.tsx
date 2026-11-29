@@ -10,9 +10,11 @@ import {
 import { buildDmChannelId, communityApi, getCommunityWsUrl } from '../lib/communityApi';
 import {
   acquireScreenStream,
+  acquireScreenWithMic,
   acquireUserMedia,
   createDemoLiveStream,
   createPeerConnection,
+  createPipLiveStream,
   playIncomingRingtone,
   stopMediaStream,
 } from '../lib/webrtc';
@@ -29,6 +31,7 @@ import type {
   OnlineUser,
   ReactionType,
 } from '../types';
+import { useAuth } from './AuthContext';
 import { useStudio } from './StudioContext';
 
 const LOCAL_PROFILE_KEY = 'lumina_community_profile_v1';
@@ -181,12 +184,21 @@ interface CommunityContextValue {
   liveReactionBursts: LiveReactionBurst[];
   liveLauncherOpen: boolean;
   setLiveLauncherOpen: (open: boolean) => void;
+  liveError: string | null;
+  setLiveError: (msg: string | null) => void;
   startLiveStream: (opts: {
     title: string;
     topic: CommunityPostTopic;
-    sourceMode: 'camera' | 'screen' | 'demo';
+    sourceMode: 'camera' | 'screen' | 'screen_cam' | 'demo';
+    videoDeviceId?: string;
+    audioDeviceId?: string;
+    preAcquiredStream?: MediaStream | null;
+    preAcquiredCleanup?: (() => void) | null;
   }) => Promise<void>;
-  switchLiveSource: (nextMode: 'camera' | 'screen' | 'demo') => Promise<void>;
+  switchLiveSource: (
+    nextMode: 'camera' | 'screen' | 'screen_cam' | 'demo',
+    devices?: { videoDeviceId?: string; audioDeviceId?: string },
+  ) => Promise<void>;
   toggleLiveMic: () => void;
   toggleLiveCam: () => void;
   endLiveStream: () => void;
@@ -215,6 +227,7 @@ const CommunityContext = createContext<CommunityContextValue | null>(null);
 
 export function CommunityProvider({ children }: { children: ReactNode }) {
   const { notify, stopAllMedia } = useStudio();
+  const { user: authUser } = useAuth();
 
   const [profile, setProfile] = useState<CommunityProfile>(loadInitialProfile);
   const [socketId, setSocketId] = useState<string | null>(null);
@@ -249,6 +262,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   const [viewerRemoteStream, setViewerRemoteStream] = useState<MediaStream | null>(null);
   const [liveReactionBursts, setLiveReactionBursts] = useState<LiveReactionBurst[]>([]);
   const [liveLauncherOpen, setLiveLauncherOpen] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   // Group Room State
   const [groupRooms, setGroupRooms] = useState<GroupCallRoom[]>([]);
@@ -1041,6 +1055,34 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     notify(`Đang dùng danh tính tab riêng: ${fresh.displayName}`, 'success');
   }, [sendWs, notify]);
 
+  // Keep Community identity synchronized whenever the user logs in / edits profile via Auth
+  useEffect(() => {
+    if (!authUser) return;
+    try {
+      if (sessionStorage.getItem(TAB_PROFILE_KEY)) return;
+    } catch {
+      // ignore
+    }
+    const synced: CommunityProfile = {
+      userId: authUser.userId,
+      displayName: authUser.displayName,
+      avatarEmoji: authUser.avatarEmoji,
+      avatarColor: authUser.avatarColor,
+      avatarUrl: authUser.avatarUrl,
+      role: authUser.role,
+      bio: authUser.bio,
+      lastSeenAt: authUser.lastSeenAt,
+      createdAt: authUser.createdAt,
+    };
+    setProfile(synced);
+    try {
+      localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(synced));
+    } catch {
+      // ignore
+    }
+    sendWs({ type: 'auth', profile: synced });
+  }, [authUser, sendWs]);
+
   // ---- Feed Actions ----
   const createPost = useCallback(
     async (input: {
@@ -1057,6 +1099,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           authorName: profileRef.current.displayName,
           authorAvatar: profileRef.current.avatarEmoji,
           authorColor: profileRef.current.avatarColor,
+          authorAvatarUrl: profileRef.current.avatarUrl,
           authorRole: profileRef.current.role,
           ...input,
         });
@@ -1117,6 +1160,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           authorName: profileRef.current.displayName,
           authorAvatar: profileRef.current.avatarEmoji,
           authorColor: profileRef.current.avatarColor,
+          authorAvatarUrl: profileRef.current.avatarUrl,
           authorRole: profileRef.current.role,
           content,
         });
@@ -1377,40 +1421,87 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   }, [notify]);
 
   // ---- Livestream Actions ----
+  const acquireLiveStreamBundle = useCallback(
+    async (
+      mode: 'camera' | 'screen' | 'screen_cam' | 'demo',
+      title: string,
+      videoDeviceId?: string,
+      audioDeviceId?: string,
+    ): Promise<{ stream: MediaStream; cleanup: (() => void) | null }> => {
+      if (mode === 'screen') {
+        const stream = await acquireScreenWithMic(audioDeviceId);
+        return { stream, cleanup: null };
+      }
+      if (mode === 'screen_cam') {
+        const screenStream = await acquireScreenStream();
+        const camStream = await acquireUserMedia({
+          video: true,
+          audio: true,
+          videoDeviceId,
+          audioDeviceId,
+        });
+        const pip = createPipLiveStream(screenStream, camStream, profileRef.current.displayName);
+        return { stream: pip.stream, cleanup: pip.cleanup };
+      }
+      if (mode === 'demo') {
+        const demo = createDemoLiveStream(title, profileRef.current.displayName);
+        return { stream: demo.stream, cleanup: demo.cleanup };
+      }
+      const camStream = await acquireUserMedia({
+        video: true,
+        audio: true,
+        videoDeviceId,
+        audioDeviceId,
+      });
+      return { stream: camStream, cleanup: null };
+    },
+    [],
+  );
+
   const startLiveStream = useCallback(
-    async (opts: { title: string; topic: CommunityPostTopic; sourceMode: 'camera' | 'screen' | 'demo' }) => {
+    async (opts: {
+      title: string;
+      topic: CommunityPostTopic;
+      sourceMode: 'camera' | 'screen' | 'screen_cam' | 'demo';
+      videoDeviceId?: string;
+      audioDeviceId?: string;
+      preAcquiredStream?: MediaStream | null;
+      preAcquiredCleanup?: (() => void) | null;
+    }) => {
       if (activeCallRef.current || activeRoomRef.current) {
-        notify('Hãy rời cuộc gọi/phòng hiện tại trước khi phát Livestream.', 'error');
+        const msg = 'Hãy rời cuộc gọi/phòng hiện tại trước khi phát Livestream.';
+        setLiveError(msg);
+        notify(msg, 'error');
         return;
       }
+      setLiveError(null);
       stopAllMedia();
       teardownHostLive();
 
       let stream: MediaStream;
-      let actualMode = opts.sourceMode;
+      let cleanup: (() => void) | null = null;
       try {
-        if (opts.sourceMode === 'screen') {
-          stream = await acquireScreenStream();
-        } else if (opts.sourceMode === 'demo') {
-          const demo = createDemoLiveStream(opts.title, profileRef.current.displayName);
-          hostDemoCleanupRef.current = demo.cleanup;
-          stream = demo.stream;
+        if (opts.preAcquiredStream && opts.preAcquiredStream.getTracks().length > 0) {
+          stream = opts.preAcquiredStream;
+          cleanup = opts.preAcquiredCleanup || null;
         } else {
-          try {
-            stream = await acquireUserMedia({ video: true, audio: true });
-          } catch {
-            notify('Không có webcam khả dụng, đang bật Studio Demo Stream để phát trực tiếp!', 'error');
-            const demo = createDemoLiveStream(opts.title, profileRef.current.displayName);
-            hostDemoCleanupRef.current = demo.cleanup;
-            stream = demo.stream;
-            actualMode = 'demo';
-          }
+          const acquired = await acquireLiveStreamBundle(
+            opts.sourceMode,
+            opts.title,
+            opts.videoDeviceId,
+            opts.audioDeviceId,
+          );
+          stream = acquired.stream;
+          cleanup = acquired.cleanup;
         }
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Không khởi tạo được luồng phát live', 'error');
+        const msg = err instanceof Error ? err.message : 'Không khởi tạo được luồng phát Live';
+        setLiveError(msg);
+        notify(msg, 'error');
         return;
       }
 
+      hostDemoCleanupRef.current = cleanup;
       hostLocalStreamRef.current = stream;
       setHostLocalStream(stream);
       setHostMicOn(stream.getAudioTracks().some((t) => t.enabled));
@@ -1420,41 +1511,69 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         type: 'live:start',
         title: opts.title,
         topic: opts.topic,
-        sourceMode: actualMode,
+        sourceMode: opts.sourceMode,
       });
     },
-    [stopAllMedia, teardownHostLive, sendWs, notify],
+    [stopAllMedia, teardownHostLive, acquireLiveStreamBundle, sendWs, notify],
   );
 
   const switchLiveSource = useCallback(
-    async (nextMode: 'camera' | 'screen' | 'demo') => {
+    async (
+      nextMode: 'camera' | 'screen' | 'screen_cam' | 'demo',
+      devices?: { videoDeviceId?: string; audioDeviceId?: string },
+    ) => {
       const live = hostingLiveRef.current;
       if (!live) return;
+      setLiveError(null);
+
       let nextStream: MediaStream;
       let nextCleanup: (() => void) | null = null;
       try {
-        if (nextMode === 'screen') {
-          nextStream = await acquireScreenStream();
-        } else if (nextMode === 'demo') {
-          const demo = createDemoLiveStream(live.title, profileRef.current.displayName);
-          nextStream = demo.stream;
-          nextCleanup = demo.cleanup;
-        } else {
-          nextStream = await acquireUserMedia({ video: true, audio: true });
-        }
+        const acquired = await acquireLiveStreamBundle(
+          nextMode,
+          live.title,
+          devices?.videoDeviceId,
+          devices?.audioDeviceId,
+        );
+        nextStream = acquired.stream;
+        nextCleanup = acquired.cleanup;
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Không đổi được nguồn livestream', 'error');
+        const msg = err instanceof Error ? err.message : 'Không đổi được nguồn livestream';
+        setLiveError(msg);
+        notify(msg, 'error');
         return;
       }
 
       const nextVideo = nextStream.getVideoTracks()[0];
       const nextAudio = nextStream.getAudioTracks()[0];
-      for (const pc of hostPcMapRef.current.values()) {
-        for (const sender of pc.getSenders()) {
-          if (sender.track?.kind === 'video' && nextVideo) {
-            await sender.replaceTrack(nextVideo).catch(() => {});
-          } else if (sender.track?.kind === 'audio' && nextAudio) {
-            await sender.replaceTrack(nextAudio).catch(() => {});
+      for (const [viewerSid, pc] of hostPcMapRef.current.entries()) {
+        let needsRenegotiate = false;
+        const senders = pc.getSenders();
+        if (nextVideo) {
+          const vSender = senders.find((s) => s.track?.kind === 'video');
+          if (vSender) {
+            await vSender.replaceTrack(nextVideo).catch(() => {});
+          } else {
+            pc.addTrack(nextVideo, nextStream);
+            needsRenegotiate = true;
+          }
+        }
+        if (nextAudio) {
+          const aSender = senders.find((s) => s.track?.kind === 'audio');
+          if (aSender) {
+            await aSender.replaceTrack(nextAudio).catch(() => {});
+          } else {
+            pc.addTrack(nextAudio, nextStream);
+            needsRenegotiate = true;
+          }
+        }
+        if (needsRenegotiate) {
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            sendWs({ type: 'live:offer', streamId: live.id, toSocketId: viewerSid, sdp: offer });
+          } catch {
+            // ignore
           }
         }
       }
@@ -1467,9 +1586,11 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       hostDemoCleanupRef.current = nextCleanup;
       hostLocalStreamRef.current = nextStream;
       setHostLocalStream(nextStream);
+      setHostMicOn(nextStream.getAudioTracks().some((t) => t.enabled));
+      setHostCamOn(nextStream.getVideoTracks().some((t) => t.enabled));
       setHostingLive((prev) => (prev ? { ...prev, sourceMode: nextMode } : prev));
     },
-    [notify],
+    [acquireLiveStreamBundle, sendWs, notify],
   );
 
   const toggleLiveMic = useCallback(() => {
@@ -1690,6 +1811,8 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     liveReactionBursts,
     liveLauncherOpen,
     setLiveLauncherOpen,
+    liveError,
+    setLiveError,
     startLiveStream,
     switchLiveSource,
     toggleLiveMic,
