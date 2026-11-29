@@ -12,9 +12,12 @@ import {
   acquireScreenStream,
   acquireScreenWithMic,
   acquireUserMedia,
+  applySenderBitrateCap,
+  createAvatarFallbackStream,
   createDemoLiveStream,
   createPeerConnection,
   createPipLiveStream,
+  loadIceServers,
   playIncomingRingtone,
   stopMediaStream,
 } from '../lib/webrtc';
@@ -163,6 +166,7 @@ interface CommunityContextValue {
   // 1-to-1 WebRTC Calling
   incomingCall: IncomingCallState | null;
   activeCall: ActiveCallState | null;
+  callConnectionState: RTCPeerConnectionState | 'idle';
   localCallStream: MediaStream | null;
   remoteCallStream: MediaStream | null;
   startCall: (targetUser: OnlineUser, callType: 'audio' | 'video') => Promise<void>;
@@ -181,6 +185,7 @@ interface CommunityContextValue {
   hostCamOn: boolean;
   watchingLive: LiveStreamSession | null;
   viewerRemoteStream: MediaStream | null;
+  liveConnectionState: RTCPeerConnectionState | 'idle';
   liveReactionBursts: LiveReactionBurst[];
   liveLauncherOpen: boolean;
   setLiveLauncherOpen: (open: boolean) => void;
@@ -203,6 +208,7 @@ interface CommunityContextValue {
   toggleLiveCam: () => void;
   endLiveStream: () => void;
   joinLiveStream: (streamId: string) => Promise<void>;
+  requestLiveStreamReconnect: () => Promise<void>;
   leaveLiveStream: () => void;
   sendLiveChat: (text: string) => void;
   sendLiveReaction: (emoji: string) => void;
@@ -227,7 +233,7 @@ const CommunityContext = createContext<CommunityContextValue | null>(null);
 
 export function CommunityProvider({ children }: { children: ReactNode }) {
   const { notify, stopAllMedia } = useStudio();
-  const { user: authUser } = useAuth();
+  const { user: authUser, openAuthModal } = useAuth();
 
   const [profile, setProfile] = useState<CommunityProfile>(loadInitialProfile);
   const [socketId, setSocketId] = useState<string | null>(null);
@@ -249,6 +255,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   // 1-to-1 Call State
   const [incomingCall, setIncomingCall] = useState<IncomingCallState | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
+  const [callConnectionState, setCallConnectionState] = useState<RTCPeerConnectionState | 'idle'>('idle');
   const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
   const [remoteCallStream, setRemoteCallStream] = useState<MediaStream | null>(null);
 
@@ -260,6 +267,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   const [hostCamOn, setHostCamOn] = useState(true);
   const [watchingLive, setWatchingLive] = useState<LiveStreamSession | null>(null);
   const [viewerRemoteStream, setViewerRemoteStream] = useState<MediaStream | null>(null);
+  const [liveConnectionState, setLiveConnectionState] = useState<RTCPeerConnectionState | 'idle'>('idle');
   const [liveReactionBursts, setLiveReactionBursts] = useState<LiveReactionBurst[]>([]);
   const [liveLauncherOpen, setLiveLauncherOpen] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -273,8 +281,10 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   const [roomCamOn, setRoomCamOn] = useState(true);
   const [roomScreenSharing, setRoomScreenSharing] = useState(false);
 
-  // Mutable Refs for WS handlers
+  // Mutable Refs for async WS & WebRTC callbacks
   const wsRef = useRef<WebSocket | null>(null);
+  const wsAuthedRef = useRef(false);
+  const wsConnectTriggerRef = useRef<(() => void) | null>(null);
   const socketIdRef = useRef<string | null>(null);
   const profileRef = useRef(profile);
   profileRef.current = profile;
@@ -289,14 +299,18 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   incomingCallRef.current = incomingCall;
   const callPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const ringtoneStopRef = useRef<(() => void) | null>(null);
+  const callIceRestartAttemptsRef = useRef(0);
 
   const hostPcMapRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const hostPendingIceMapRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const hostLocalStreamRef = useRef<MediaStream | null>(null);
   const hostDemoCleanupRef = useRef<(() => void) | null>(null);
   const hostingLiveRef = useRef(hostingLive);
   hostingLiveRef.current = hostingLive;
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const viewerRemoteStreamRef = useRef<MediaStream | null>(null);
+  const liveWatchdogRef = useRef<number | null>(null);
   const watchingLiveRef = useRef(watchingLive);
   watchingLiveRef.current = watchingLive;
 
@@ -306,11 +320,30 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   activeRoomRef.current = activeRoom;
   const roomPendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
 
-  const sendWs = useCallback((payload: unknown) => {
+  const sendWs = useCallback((payload: unknown): boolean => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
+      return true;
     }
+    return false;
+  }, []);
+
+  const ensureWsReady = useCallback(async (timeoutMs = 7000): Promise<boolean> => {
+    if (wsRef.current?.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+      return true;
+    }
+    if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED || wsRef.current.readyState === WebSocket.CLOSING) {
+      wsConnectTriggerRef.current?.();
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (wsRef.current?.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return false;
   }, []);
 
   const rememberUsers = useCallback((users: Array<CommunityProfile | OnlineUser>) => {
@@ -341,6 +374,10 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     stopMediaStream(callLocalStreamRef.current);
     callLocalStreamRef.current = null;
     callPendingIceRef.current = [];
+    callIceRestartAttemptsRef.current = 0;
+    activeCallRef.current = null;
+    incomingCallRef.current = null;
+    setCallConnectionState('idle');
     setLocalCallStream(null);
     setRemoteCallStream(null);
     setActiveCall(null);
@@ -356,17 +393,23 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       }
     }
     hostPcMapRef.current.clear();
+    hostPendingIceMapRef.current.clear();
     if (hostDemoCleanupRef.current) {
       hostDemoCleanupRef.current();
       hostDemoCleanupRef.current = null;
     }
     stopMediaStream(hostLocalStreamRef.current);
     hostLocalStreamRef.current = null;
+    hostingLiveRef.current = null;
     setHostLocalStream(null);
     setHostingLive(null);
   }, []);
 
   const teardownViewerLive = useCallback(() => {
+    if (liveWatchdogRef.current) {
+      window.clearTimeout(liveWatchdogRef.current);
+      liveWatchdogRef.current = null;
+    }
     if (viewerPcRef.current) {
       try {
         viewerPcRef.current.close();
@@ -376,6 +419,9 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       viewerPcRef.current = null;
     }
     viewerPendingIceRef.current = [];
+    viewerRemoteStreamRef.current = null;
+    watchingLiveRef.current = null;
+    setLiveConnectionState('idle');
     setViewerRemoteStream(null);
     setWatchingLive(null);
   }, []);
@@ -392,6 +438,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     roomPendingIceRef.current.clear();
     stopMediaStream(roomLocalStreamRef.current);
     roomLocalStreamRef.current = null;
+    activeRoomRef.current = null;
     setRoomLocalStream(null);
     setRoomRemoteStreams({});
     setActiveRoom(null);
@@ -399,7 +446,8 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const buildCallPeerConnection = useCallback(
-    (callId: string, peerSocketId: string, stream: MediaStream) => {
+    async (callId: string, peerSocketId: string, stream: MediaStream) => {
+      const iceServers = await loadIceServers();
       if (callPcRef.current) {
         try {
           callPcRef.current.close();
@@ -408,28 +456,59 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         }
       }
       callPendingIceRef.current = [];
+      callIceRestartAttemptsRef.current = 0;
+
       const pc = createPeerConnection({
+        iceServers,
         onIceCandidate: (candidate) => {
           sendWs({ type: 'call:ice', callId, toSocketId: peerSocketId, candidate });
         },
         onRemoteStream: (remote) => {
           setRemoteCallStream(remote);
         },
+        onIceConnectionStateChange: (iceState) => {
+          if (iceState === 'connected' || iceState === 'completed') {
+            callIceRestartAttemptsRef.current = 0;
+            setActiveCall((prev) =>
+              prev && prev.callId === callId
+                ? { ...prev, status: 'connected', connectedAt: prev.connectedAt || Date.now() }
+                : prev,
+            );
+          }
+        },
         onConnectionStateChange: (state) => {
+          setCallConnectionState(state);
           if (state === 'connected') {
+            callIceRestartAttemptsRef.current = 0;
             setActiveCall((prev) =>
               prev && prev.callId === callId
                 ? { ...prev, status: 'connected', connectedAt: prev.connectedAt || Date.now() }
                 : prev,
             );
           } else if (state === 'failed') {
-            notify('Kết nối P2P gặp trở ngại NAT/Firewall.', 'error');
+            if (callIceRestartAttemptsRef.current < 2) {
+              callIceRestartAttemptsRef.current += 1;
+              try {
+                pc.restartIce();
+                pc.createOffer({ iceRestart: true })
+                  .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+                  .then((offer) => {
+                    sendWs({ type: 'call:offer', callId, toSocketId: peerSocketId, sdp: offer });
+                  })
+                  .catch(() => {});
+              } catch {
+                // ignore
+              }
+            } else {
+              notify('Kết nối cuộc gọi gặp trở ngại mạng sau khi thử nối lại.', 'error');
+            }
           }
         },
       });
       for (const track of stream.getTracks()) {
         pc.addTrack(track, stream);
       }
+      applySenderBitrateCap(pc, 'call').catch(() => {});
       callPcRef.current = pc;
       return pc;
     },
@@ -437,7 +516,8 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   );
 
   const buildRoomPeerConnection = useCallback(
-    (roomId: string, peerSocketId: string) => {
+    async (roomId: string, peerSocketId: string) => {
+      const iceServers = await loadIceServers();
       const prevPc = roomPcMapRef.current.get(peerSocketId);
       if (prevPc) {
         try {
@@ -447,6 +527,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         }
       }
       const pc = createPeerConnection({
+        iceServers,
         onIceCandidate: (candidate) => {
           sendWs({ type: 'room:ice', roomId, toSocketId: peerSocketId, candidate });
         },
@@ -460,6 +541,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           pc.addTrack(track, local);
         }
       }
+      applySenderBitrateCap(pc, 'room').catch(() => {});
       roomPcMapRef.current.set(peerSocketId, pc);
       return pc;
     },
@@ -484,7 +566,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  // Initial REST bootstrap
+  // Initial REST bootstrap (lazy-load ICE/TURN servers only when user starts/joins Call, Live or Room)
   const refreshFeed = useCallback(async () => {
     setLoadingFeed(true);
     try {
@@ -513,15 +595,17 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let disposed = false;
     let reconnectTimer: number | undefined;
-    let backoffMs = 1000;
+    let backoffMs = 800;
 
     const connect = () => {
       if (disposed) return;
+      if (wsRef.current && wsRef.current.readyState === WebSocket.CONNECTING) return;
+      wsAuthedRef.current = false;
       const ws = new WebSocket(getCommunityWsUrl());
       wsRef.current = ws;
 
       ws.onopen = () => {
-        backoffMs = 1000;
+        backoffMs = 800;
         setWsConnected(true);
         ws.send(JSON.stringify({ type: 'auth', profile: profileRef.current }));
       };
@@ -536,6 +620,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         const type = String(msg.type || '');
 
         if (type === 'auth:ok') {
+          wsAuthedRef.current = true;
           const sid = String(msg.socketId || '');
           socketIdRef.current = sid;
           setSocketId(sid);
@@ -619,7 +704,9 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           }
           if (ringtoneStopRef.current) ringtoneStopRef.current();
           ringtoneStopRef.current = playIncomingRingtone();
-          setIncomingCall({ callId, callType, fromSocketId, fromUser });
+          const incState: IncomingCallState = { callId, callType, fromSocketId, fromUser };
+          incomingCallRef.current = incState;
+          setIncomingCall(incState);
           return;
         }
 
@@ -629,7 +716,9 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const cur = activeCallRef.current;
           const pc = callPcRef.current;
           if (cur && cur.callId === callId && pc) {
-            setActiveCall((prev) => (prev ? { ...prev, status: 'connecting', peerSocketId: fromSocketId } : prev));
+            const nextState: ActiveCallState = { ...cur, status: 'connecting', peerSocketId: fromSocketId };
+            activeCallRef.current = nextState;
+            setActiveCall(nextState);
             try {
               const offer = await pc.createOffer();
               await pc.setLocalDescription(offer);
@@ -645,7 +734,14 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const callId = String(msg.callId || '');
           const fromSocketId = String(msg.fromSocketId || '');
           const sdp = msg.sdp as RTCSessionDescriptionInit;
-          const pc = callPcRef.current;
+          // Wait briefly if receiver is finishing local device setup
+          let pc = callPcRef.current;
+          if (!pc) {
+            for (let i = 0; i < 15 && !callPcRef.current; i += 1) {
+              await new Promise((r) => setTimeout(r, 80));
+            }
+            pc = callPcRef.current;
+          }
           if (!pc) return;
           try {
             await pc.setRemoteDescription(new RTCSessionDescription(sdp));
@@ -681,8 +777,8 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         if (type === 'call:ice') {
           const cand = msg.candidate as RTCIceCandidateInit;
           const pc = callPcRef.current;
-          if (!pc || !cand) return;
-          if (pc.remoteDescription) {
+          if (!cand) return;
+          if (pc && pc.remoteDescription) {
             await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
           } else {
             callPendingIceRef.current.push(cand);
@@ -703,17 +799,24 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           setLiveStreams(streams);
           if (hostingLiveRef.current) {
             const mine = streams.find((s) => s.id === hostingLiveRef.current?.id);
-            if (mine) setHostingLive(mine);
+            if (mine) {
+              hostingLiveRef.current = mine;
+              setHostingLive(mine);
+            }
           }
           if (watchingLiveRef.current) {
             const watched = streams.find((s) => s.id === watchingLiveRef.current?.id);
-            if (watched) setWatchingLive(watched);
+            if (watched) {
+              watchingLiveRef.current = watched;
+              setWatchingLive(watched);
+            }
           }
           return;
         }
 
         if (type === 'live:started') {
           const session = msg.session as LiveStreamSession;
+          hostingLiveRef.current = session;
           setHostingLive(session);
           setLiveLauncherOpen(false);
           notify('Đang phát trực tiếp trên Lumina Connect!', 'success');
@@ -722,7 +825,16 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
 
         if (type === 'live:joined') {
           const session = msg.session as LiveStreamSession;
+          watchingLiveRef.current = session;
           setWatchingLive(session);
+          return;
+        }
+
+        if (type === 'live:source-updated') {
+          const streamId = String(msg.streamId || '');
+          const mode = msg.sourceMode as LiveStreamSession['sourceMode'];
+          setWatchingLive((prev) => (prev && prev.id === streamId ? { ...prev, sourceMode: mode } : prev));
+          setHostingLive((prev) => (prev && prev.id === streamId ? { ...prev, sourceMode: mode } : prev));
           return;
         }
 
@@ -732,6 +844,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const stream = hostLocalStreamRef.current;
           if (!hostingLiveRef.current || hostingLiveRef.current.id !== streamId || !stream) return;
 
+          const iceServers = await loadIceServers();
           const prevPc = hostPcMapRef.current.get(viewerSocketId);
           if (prevPc) {
             try {
@@ -740,15 +853,34 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
               // ignore
             }
           }
+          hostPendingIceMapRef.current.delete(viewerSocketId);
+
           const pc = createPeerConnection({
+            iceServers,
             onIceCandidate: (candidate) => {
               sendWs({ type: 'live:ice', streamId, toSocketId: viewerSocketId, candidate });
             },
             onRemoteStream: () => {},
+            onIceConnectionStateChange: (iceState) => {
+              if (iceState === 'failed') {
+                try {
+                  pc.restartIce();
+                  pc.createOffer({ iceRestart: true })
+                    .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+                    .then((offer) => {
+                      sendWs({ type: 'live:offer', streamId, toSocketId: viewerSocketId, sdp: offer });
+                    })
+                    .catch(() => {});
+                } catch {
+                  // ignore
+                }
+              }
+            },
           });
           for (const track of stream.getTracks()) {
             pc.addTrack(track, stream);
           }
+          applySenderBitrateCap(pc, 'live').catch(() => {});
           hostPcMapRef.current.set(viewerSocketId, pc);
           try {
             const offer = await pc.createOffer();
@@ -771,6 +903,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
             }
             hostPcMapRef.current.delete(viewerSocketId);
           }
+          hostPendingIceMapRef.current.delete(viewerSocketId);
           return;
         }
 
@@ -778,30 +911,52 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const streamId = String(msg.streamId || '');
           const fromSocketId = String(msg.fromSocketId || '');
           const sdp = msg.sdp as RTCSessionDescriptionInit;
-          if (viewerPcRef.current) {
-            try {
-              viewerPcRef.current.close();
-            } catch {
-              // ignore
+
+          // Reuse existing viewer peer connection on renegotiation when source switches cleanly
+          let pc = viewerPcRef.current;
+          const canReuse =
+            Boolean(pc) &&
+            watchingLiveRef.current?.id === streamId &&
+            watchingLiveRef.current?.hostSocketId === fromSocketId &&
+            pc!.signalingState !== 'closed';
+
+          if (!canReuse) {
+            if (pc) {
+              try {
+                pc.close();
+              } catch {
+                // ignore
+              }
             }
+            const iceServers = await loadIceServers();
+            pc = createPeerConnection({
+              iceServers,
+              onIceCandidate: (candidate) => {
+                sendWs({ type: 'live:ice', streamId, toSocketId: fromSocketId, candidate });
+              },
+              onRemoteStream: (remote) => {
+                viewerRemoteStreamRef.current = remote;
+                if (liveWatchdogRef.current) {
+                  window.clearTimeout(liveWatchdogRef.current);
+                  liveWatchdogRef.current = null;
+                }
+                setViewerRemoteStream(remote);
+              },
+              onConnectionStateChange: (state) => {
+                setLiveConnectionState(state);
+              },
+            });
+            viewerPcRef.current = pc;
           }
-          const pc = createPeerConnection({
-            onIceCandidate: (candidate) => {
-              sendWs({ type: 'live:ice', streamId, toSocketId: fromSocketId, candidate });
-            },
-            onRemoteStream: (remote) => {
-              setViewerRemoteStream(remote);
-            },
-          });
-          viewerPcRef.current = pc;
+
           try {
-            await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+            await pc!.setRemoteDescription(new RTCSessionDescription(sdp));
             for (const cand of viewerPendingIceRef.current) {
-              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+              await pc!.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
             }
             viewerPendingIceRef.current = [];
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
+            const answer = await pc!.createAnswer();
+            await pc!.setLocalDescription(answer);
             sendWs({ type: 'live:answer', streamId, toSocketId: fromSocketId, sdp: answer });
           } catch {
             // ignore
@@ -815,6 +970,11 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const pc = hostPcMapRef.current.get(fromSocketId);
           if (pc) {
             await pc.setRemoteDescription(new RTCSessionDescription(sdp)).catch(() => {});
+            const queued = hostPendingIceMapRef.current.get(fromSocketId) || [];
+            for (const cand of queued) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            }
+            hostPendingIceMapRef.current.delete(fromSocketId);
           }
           return;
         }
@@ -825,13 +985,21 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           if (!cand) return;
           const hostTargetPc = hostPcMapRef.current.get(fromSocketId);
           if (hostTargetPc) {
-            await hostTargetPc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            if (hostTargetPc.remoteDescription) {
+              await hostTargetPc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            } else {
+              const q = hostPendingIceMapRef.current.get(fromSocketId) || [];
+              q.push(cand);
+              hostPendingIceMapRef.current.set(fromSocketId, q);
+            }
           } else if (viewerPcRef.current) {
             if (viewerPcRef.current.remoteDescription) {
               await viewerPcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
             } else {
               viewerPendingIceRef.current.push(cand);
             }
+          } else {
+            viewerPendingIceRef.current.push(cand);
           }
           return;
         }
@@ -874,13 +1042,17 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           setGroupRooms(rooms);
           if (activeRoomRef.current) {
             const mine = rooms.find((r) => r.id === activeRoomRef.current?.id);
-            if (mine) setActiveRoom(mine);
+            if (mine) {
+              activeRoomRef.current = mine;
+              setActiveRoom(mine);
+            }
           }
           return;
         }
 
         if (type === 'room:joined') {
           const room = msg.room as GroupCallRoom;
+          activeRoomRef.current = room;
           setActiveRoom(room);
           return;
         }
@@ -889,7 +1061,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const roomId = String(msg.roomId || '');
           const participant = msg.participant as { socketId: string };
           if (!activeRoomRef.current || activeRoomRef.current.id !== roomId) return;
-          const pc = buildRoomPeerConnection(roomId, participant.socketId);
+          const pc = await buildRoomPeerConnection(roomId, participant.socketId);
           try {
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
@@ -924,7 +1096,11 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const roomId = String(msg.roomId || '');
           const fromSocketId = String(msg.fromSocketId || '');
           const sdp = msg.sdp as RTCSessionDescriptionInit;
-          const pc = buildRoomPeerConnection(roomId, fromSocketId);
+          const existing = roomPcMapRef.current.get(fromSocketId);
+          const pc =
+            existing && existing.signalingState !== 'closed'
+              ? existing
+              : await buildRoomPeerConnection(roomId, fromSocketId);
           try {
             await pc.setRemoteDescription(new RTCSessionDescription(sdp));
             const queued = roomPendingIceRef.current.get(fromSocketId) || [];
@@ -960,8 +1136,8 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           const fromSocketId = String(msg.fromSocketId || '');
           const cand = msg.candidate as RTCIceCandidateInit;
           const pc = roomPcMapRef.current.get(fromSocketId);
-          if (!pc || !cand) return;
-          if (pc.remoteDescription) {
+          if (!cand) return;
+          if (pc && pc.remoteDescription) {
             await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
           } else {
             const arr = roomPendingIceRef.current.get(fromSocketId) || [];
@@ -977,6 +1153,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       };
 
       ws.onclose = () => {
+        wsAuthedRef.current = false;
         setWsConnected(false);
         setSocketId(null);
         socketIdRef.current = null;
@@ -987,9 +1164,11 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       };
     };
 
+    wsConnectTriggerRef.current = connect;
     connect();
     return () => {
       disposed = true;
+      wsConnectTriggerRef.current = null;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       try {
         wsRef.current?.close();
@@ -1051,6 +1230,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       // ignore
     }
     setProfile(fresh);
+    profileRef.current = fresh;
     sendWs({ type: 'auth', profile: fresh });
     notify(`Đang dùng danh tính tab riêng: ${fresh.displayName}`, 'success');
   }, [sendWs, notify]);
@@ -1075,6 +1255,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       createdAt: authUser.createdAt,
     };
     setProfile(synced);
+    profileRef.current = synced;
     try {
       localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(synced));
     } catch {
@@ -1093,6 +1274,11 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       mediaType?: 'image' | 'video';
       attachedProject?: AttachedProjectCard;
     }) => {
+      if (!authUser) {
+        openAuthModal('login');
+        notify('Vui lòng đăng nhập để đăng bài chia sẻ kinh nghiệm.', 'error');
+        return null;
+      }
       try {
         const res = await communityApi.createPost({
           authorId: profileRef.current.userId,
@@ -1111,7 +1297,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         return null;
       }
     },
-    [notify],
+    [authUser, openAuthModal, notify],
   );
 
   const deletePost = useCallback(
@@ -1172,21 +1358,18 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     [notify],
   );
 
-  const toggleCommentLike = useCallback(
-    async (postId: string, commentId: string) => {
-      try {
-        const res = await communityApi.toggleCommentLike(
-          postId,
-          commentId,
-          profileRef.current.userId,
-        );
-        setPosts((prev) => replaceOrPrependPost(prev, res.post));
-      } catch {
-        // ignore
-      }
-    },
-    [],
-  );
+  const toggleCommentLike = useCallback(async (postId: string, commentId: string) => {
+    try {
+      const res = await communityApi.toggleCommentLike(
+        postId,
+        commentId,
+        profileRef.current.userId,
+      );
+      setPosts((prev) => replaceOrPrependPost(prev, res.post));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // ---- Messenger Actions ----
   const openChatChannel = useCallback(async (channelId: string) => {
@@ -1214,12 +1397,17 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const sendChatMessage = useCallback(
-    (channelId: string, content: string) => {
+    async (channelId: string, content: string) => {
       const clean = content.trim();
       if (!clean) return;
+      const ready = await ensureWsReady();
+      if (!ready) {
+        notify('Chưa kết nối được máy chủ Chat Realtime, vui lòng thử lại.', 'error');
+        return;
+      }
       sendWs({ type: 'chat:send', channelId, content: clean });
     },
-    [sendWs],
+    [ensureWsReady, sendWs, notify],
   );
 
   const sendTyping = useCallback(
@@ -1232,36 +1420,64 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
   // ---- 1-to-1 WebRTC Call Actions ----
   const startCall = useCallback(
     async (targetUser: OnlineUser, callType: 'audio' | 'video') => {
+      if (targetUser.isBot || targetUser.socketId.startsWith('bot-presence:')) {
+        await openDmWith(targetUser);
+        notify(
+          `${targetUser.displayName} hiện chưa tiện nghe máy — đã mở khung chat để bạn nhắn tin trực tiếp!`,
+          'success',
+        );
+        return;
+      }
       if (activeCallRef.current || hostingLiveRef.current || activeRoomRef.current) {
         notify('Hãy kết thúc phiên gọi/live hiện tại trước khi bắt đầu cuộc gọi mới.', 'error');
         return;
       }
+      const wsReady = await ensureWsReady();
+      if (!wsReady) {
+        notify('Máy chủ tín hiệu WebRTC chưa sẵn sàng. Vui lòng đợi vài giây rồi thử lại.', 'error');
+        return;
+      }
+
       stopAllMedia();
       let stream: MediaStream;
       let effectiveType = callType;
       try {
         stream = await acquireUserMedia({ video: callType === 'video', audio: true });
-      } catch (err) {
+      } catch {
         if (callType === 'video') {
           try {
             stream = await acquireUserMedia({ video: false, audio: true });
             effectiveType = 'audio';
-            notify('Không tìm thấy camera nên tự chuyển sang Gọi Thoại.', 'error');
-          } catch (audioErr) {
-            notify(audioErr instanceof Error ? audioErr.message : String(err), 'error');
-            return;
+            notify('Không tìm thấy Webcam nên chuyển sang Gọi Thoại.', 'success');
+          } catch {
+            // Desktop with no mic & cam: provide smooth animated Studio Avatar Canvas stream so call still works!
+            stream = createAvatarFallbackStream(
+              profileRef.current.displayName,
+              profileRef.current.avatarEmoji,
+              profileRef.current.avatarColor,
+            );
+            notify('Chưa phát hiện Mic/Cam vật lý — đang gọi bằng chế độ Nghe & Avatar Studio.', 'success');
           }
         } else {
-          notify(err instanceof Error ? err.message : 'Không mở được Micro', 'error');
-          return;
+          try {
+            stream = createAvatarFallbackStream(
+              profileRef.current.displayName,
+              profileRef.current.avatarEmoji,
+              profileRef.current.avatarColor,
+            );
+            notify('Chưa có Micro vật lý — bạn vẫn có thể nghe đối tác trong cuộc gọi.', 'success');
+          } catch {
+            notify('Không mở được thiết bị gọi.', 'error');
+            return;
+          }
         }
       }
 
       const callId = generateUuid();
       callLocalStreamRef.current = stream;
       setLocalCallStream(stream);
-      buildCallPeerConnection(callId, targetUser.socketId, stream);
-      setActiveCall({
+      await buildCallPeerConnection(callId, targetUser.socketId, stream);
+      const nextCall: ActiveCallState = {
         callId,
         callType: effectiveType,
         peerSocketId: targetUser.socketId,
@@ -1270,7 +1486,9 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         micOn: stream.getAudioTracks().some((t) => t.enabled),
         camOn: stream.getVideoTracks().some((t) => t.enabled),
         screenSharing: false,
-      });
+      };
+      activeCallRef.current = nextCall;
+      setActiveCall(nextCall);
 
       sendWs({
         type: 'call:invite',
@@ -1280,7 +1498,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         callType: effectiveType,
       });
     },
-    [stopAllMedia, buildCallPeerConnection, sendWs, notify],
+    [ensureWsReady, openDmWith, stopAllMedia, buildCallPeerConnection, sendWs, notify],
   );
 
   const acceptIncomingCall = useCallback(async () => {
@@ -1289,6 +1507,11 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     if (ringtoneStopRef.current) {
       ringtoneStopRef.current();
       ringtoneStopRef.current = null;
+    }
+    const wsReady = await ensureWsReady();
+    if (!wsReady) {
+      notify('Mất kết nối tín hiệu WebRTC.', 'error');
+      return;
     }
     stopAllMedia();
 
@@ -1300,23 +1523,21 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       try {
         stream = await acquireUserMedia({ video: false, audio: true });
         camEnabled = false;
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Không thể truy cập Micro/Camera', 'error');
-        sendWs({
-          type: 'call:reject',
-          callId: inc.callId,
-          toSocketId: inc.fromSocketId,
-          reason: 'Thiết bị bên kia chưa cấp quyền Micro/Camera.',
-        });
-        setIncomingCall(null);
-        return;
+      } catch {
+        stream = createAvatarFallbackStream(
+          profileRef.current.displayName,
+          profileRef.current.avatarEmoji,
+          profileRef.current.avatarColor,
+        );
+        camEnabled = inc.callType === 'video';
       }
     }
 
     callLocalStreamRef.current = stream;
     setLocalCallStream(stream);
+    incomingCallRef.current = null;
     setIncomingCall(null);
-    setActiveCall({
+    const nextCall: ActiveCallState = {
       callId: inc.callId,
       callType: camEnabled ? 'video' : 'audio',
       peerSocketId: inc.fromSocketId,
@@ -1325,10 +1546,12 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       micOn: stream.getAudioTracks().some((t) => t.enabled),
       camOn: camEnabled && stream.getVideoTracks().some((t) => t.enabled),
       screenSharing: false,
-    });
-    buildCallPeerConnection(inc.callId, inc.fromSocketId, stream);
+    };
+    activeCallRef.current = nextCall;
+    setActiveCall(nextCall);
+    await buildCallPeerConnection(inc.callId, inc.fromSocketId, stream);
     sendWs({ type: 'call:accept', callId: inc.callId, toSocketId: inc.fromSocketId });
-  }, [stopAllMedia, buildCallPeerConnection, sendWs, notify]);
+  }, [ensureWsReady, stopAllMedia, buildCallPeerConnection, sendWs, notify]);
 
   const rejectIncomingCall = useCallback(() => {
     const inc = incomingCallRef.current;
@@ -1343,6 +1566,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       toSocketId: inc.fromSocketId,
       reason: 'Cuộc gọi đã bị từ chối.',
     });
+    incomingCallRef.current = null;
     setIncomingCall(null);
   }, [sendWs]);
 
@@ -1393,6 +1617,10 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
           await sender.replaceTrack(screenTrack);
         } else {
           pc.addTrack(screenTrack, screenStream);
+          // Renegotiate SDP so remote audio-only peer opens a video m-line!
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          sendWs({ type: 'call:offer', callId: cur.callId, toSocketId: cur.peerSocketId, sdp: offer });
         }
         const merged = new MediaStream([...currentStream.getAudioTracks(), screenTrack]);
         for (const oldV of currentStream.getVideoTracks()) oldV.stop();
@@ -1418,7 +1646,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Không thể chuyển nguồn màn hình', 'error');
     }
-  }, [notify]);
+  }, [sendWs, notify]);
 
   // ---- Livestream Actions ----
   const acquireLiveStreamBundle = useCallback(
@@ -1434,28 +1662,39 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       }
       if (mode === 'screen_cam') {
         const screenStream = await acquireScreenStream();
+        try {
+          const camStream = await acquireUserMedia({
+            video: true,
+            audio: true,
+            videoDeviceId,
+            audioDeviceId,
+          });
+          const pip = createPipLiveStream(screenStream, camStream, profileRef.current.displayName);
+          return { stream: pip.stream, cleanup: pip.cleanup };
+        } catch {
+          notify('Không phát hiện Camera phụ — tự động chuyển sang Chia sẻ Màn hình.', 'success');
+          return { stream: screenStream, cleanup: null };
+        }
+      }
+      if (mode === 'demo') {
+        const demo = createDemoLiveStream(title, profileRef.current.displayName);
+        return { stream: demo.stream, cleanup: demo.cleanup };
+      }
+      try {
         const camStream = await acquireUserMedia({
           video: true,
           audio: true,
           videoDeviceId,
           audioDeviceId,
         });
-        const pip = createPipLiveStream(screenStream, camStream, profileRef.current.displayName);
-        return { stream: pip.stream, cleanup: pip.cleanup };
-      }
-      if (mode === 'demo') {
+        return { stream: camStream, cleanup: null };
+      } catch {
         const demo = createDemoLiveStream(title, profileRef.current.displayName);
+        notify('Không tìm thấy Webcam vật lý — tự động phát bằng luồng Studio Live để không gián đoạn.', 'success');
         return { stream: demo.stream, cleanup: demo.cleanup };
       }
-      const camStream = await acquireUserMedia({
-        video: true,
-        audio: true,
-        videoDeviceId,
-        audioDeviceId,
-      });
-      return { stream: camStream, cleanup: null };
     },
-    [],
+    [notify],
   );
 
   const startLiveStream = useCallback(
@@ -1474,6 +1713,14 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         notify(msg, 'error');
         return;
       }
+      const wsReady = await ensureWsReady();
+      if (!wsReady) {
+        const msg = 'Không kết nối được máy chủ tín hiệu Live WebSocket. Vui lòng thử lại.';
+        setLiveError(msg);
+        notify(msg, 'error');
+        return;
+      }
+
       setLiveError(null);
       stopAllMedia();
       teardownHostLive();
@@ -1514,7 +1761,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
         sourceMode: opts.sourceMode,
       });
     },
-    [stopAllMedia, teardownHostLive, acquireLiveStreamBundle, sendWs, notify],
+    [ensureWsReady, stopAllMedia, teardownHostLive, acquireLiveStreamBundle, sendWs, notify],
   );
 
   const switchLiveSource = useCallback(
@@ -1589,6 +1836,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       setHostMicOn(nextStream.getAudioTracks().some((t) => t.enabled));
       setHostCamOn(nextStream.getVideoTracks().some((t) => t.enabled));
       setHostingLive((prev) => (prev ? { ...prev, sourceMode: nextMode } : prev));
+      sendWs({ type: 'live:source-updated', streamId: live.id, sourceMode: nextMode });
     },
     [acquireLiveStreamBundle, sendWs, notify],
   );
@@ -1619,12 +1867,33 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
 
   const joinLiveStream = useCallback(
     async (streamId: string) => {
+      const wsReady = await ensureWsReady();
+      if (!wsReady) {
+        notify('Chưa kết nối được tới máy chủ Live WebSocket.', 'error');
+        return;
+      }
       stopAllMedia();
       teardownViewerLive();
+      setLiveConnectionState('connecting');
       sendWs({ type: 'live:join', streamId });
+      liveWatchdogRef.current = window.setTimeout(() => {
+        if (!viewerRemoteStreamRef.current && watchingLiveRef.current?.id === streamId) {
+          sendWs({ type: 'live:request-offer', streamId });
+        }
+      }, 3500);
     },
-    [stopAllMedia, teardownViewerLive, sendWs],
+    [ensureWsReady, stopAllMedia, teardownViewerLive, sendWs, notify],
   );
+
+  const requestLiveStreamReconnect = useCallback(async () => {
+    const watched = watchingLiveRef.current;
+    if (!watched) return;
+    const ready = await ensureWsReady();
+    if (!ready) return;
+    setLiveConnectionState('connecting');
+    sendWs({ type: 'live:request-offer', streamId: watched.id });
+    notify('Đang yêu cầu đồng bộ lại luồng hình ảnh từ Host...', 'success');
+  }, [ensureWsReady, sendWs, notify]);
 
   const leaveLiveStream = useCallback(() => {
     if (watchingLiveRef.current) {
@@ -1664,11 +1933,16 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
             const audioOnly = await acquireUserMedia({ video: false, audio: true });
             return { stream: audioOnly, cam: false, mic: true };
           } catch {
-            // fall through to listen-only
+            // fall through to avatar stream
           }
         }
-        notify('Vào phòng ở chế độ Nghe & Chat (chưa tìm thấy Micro/Camera).', 'error');
-        return { stream: null, cam: false, mic: false };
+        const avatarStream = createAvatarFallbackStream(
+          profileRef.current.displayName,
+          profileRef.current.avatarEmoji,
+          profileRef.current.avatarColor,
+        );
+        notify('Vào phòng ở chế độ Avatar Studio & Nghe (không yêu cầu Webcam).', 'success');
+        return { stream: avatarStream, cam: true, mic: false };
       }
     },
     [notify],
@@ -1676,6 +1950,11 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
 
   const createGroupRoom = useCallback(
     async (opts: { name: string; topic: CommunityPostTopic; withVideo?: boolean }) => {
+      const wsReady = await ensureWsReady();
+      if (!wsReady) {
+        notify('Chưa kết nối được máy chủ phòng thảo luận WebSocket.', 'error');
+        return;
+      }
       stopAllMedia();
       teardownGroupRoom();
       const { stream, cam, mic } = await acquireRoomLocalMedia(opts.withVideo !== false);
@@ -1685,11 +1964,16 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       setRoomMicOn(mic);
       sendWs({ type: 'room:create', name: opts.name, topic: opts.topic, camOn: cam });
     },
-    [stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, sendWs],
+    [ensureWsReady, stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, sendWs, notify],
   );
 
   const joinGroupRoom = useCallback(
     async (roomId: string, withVideo = true) => {
+      const wsReady = await ensureWsReady();
+      if (!wsReady) {
+        notify('Chưa kết nối được máy chủ phòng thảo luận WebSocket.', 'error');
+        return;
+      }
       stopAllMedia();
       teardownGroupRoom();
       const { stream, cam, mic } = await acquireRoomLocalMedia(withVideo);
@@ -1699,7 +1983,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       setRoomMicOn(mic);
       sendWs({ type: 'room:join', roomId, camOn: cam });
     },
-    [stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, sendWs],
+    [ensureWsReady, stopAllMedia, teardownGroupRoom, acquireRoomLocalMedia, sendWs, notify],
   );
 
   const leaveGroupRoom = useCallback(() => {
@@ -1738,12 +2022,19 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
       const screenStream = await acquireScreenStream();
       const track = screenStream.getVideoTracks()[0];
       if (!track) return;
-      for (const pc of roomPcMapRef.current.values()) {
+      for (const [peerSid, pc] of roomPcMapRef.current.entries()) {
         const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
         if (sender) {
           await sender.replaceTrack(track).catch(() => {});
         } else {
           pc.addTrack(track, screenStream);
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            sendWs({ type: 'room:offer', roomId: room.id, toSocketId: peerSid, sdp: offer });
+          } catch {
+            // ignore
+          }
         }
       }
       const audioTracks = roomLocalStreamRef.current?.getAudioTracks() || [];
@@ -1792,6 +2083,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     sendTyping,
     incomingCall,
     activeCall,
+    callConnectionState,
     localCallStream,
     remoteCallStream,
     startCall,
@@ -1808,6 +2100,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     hostCamOn,
     watchingLive,
     viewerRemoteStream,
+    liveConnectionState,
     liveReactionBursts,
     liveLauncherOpen,
     setLiveLauncherOpen,
@@ -1819,6 +2112,7 @@ export function CommunityProvider({ children }: { children: ReactNode }) {
     toggleLiveCam,
     endLiveStream,
     joinLiveStream,
+    requestLiveStreamReconnect,
     leaveLiveStream,
     sendLiveChat,
     sendLiveReaction,

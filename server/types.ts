@@ -333,6 +333,8 @@ export interface ServerSettings {
 
 export interface PublicSettings {
   hasGeminiKey: boolean;
+  aiBuiltInReady: boolean;
+  aiModelLabel: string;
   geminiKeyPreview: string;
   hasElevenLabsKey: boolean;
   elevenLabsKeyPreview: string;
@@ -356,6 +358,37 @@ export interface PublicSettings {
     openId?: string;
     avatarUrl?: string;
   };
+}
+
+export interface DatabaseHealthSnapshot {
+  ok: boolean;
+  dialect: 'postgres' | 'sqlite';
+  label: string;
+  tables: number;
+  latencyMs: number;
+  counts: {
+    users: number;
+    realUsers: number;
+    bots: number;
+    posts: number;
+    comments: number;
+    messages: number;
+    projects: number;
+  };
+}
+
+export interface PublicStats {
+  ok: boolean;
+  dbDialect: 'postgres' | 'sqlite';
+  dbLabel: string;
+  realUsers: number;
+  totalCreators: number;
+  posts: number;
+  comments: number;
+  messages: number;
+  projects: number;
+  onlineNow: number;
+  aiBuiltInReady: boolean;
 }
 
 export interface DatabaseState {

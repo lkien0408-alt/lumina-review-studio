@@ -362,3 +362,97 @@ html.dark .lumina-aura::after {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Organic GPU-only ambient motion utilities */
+@keyframes luminaFloatY {
+  0%,
+  100% {
+    transform: translate3d(0, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0, -10px, 0);
+  }
+}
+
+@keyframes luminaFloatOrbital {
+  0%,
+  100% {
+    transform: translate3d(0, 0px, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, 8px, 0) rotate(1.2deg);
+  }
+}
+
+@keyframes luminaShimmerFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes luminaBorderSweep {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes luminaPulseHalo {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+.lumina-float-slow {
+  will-change: transform;
+  animation: luminaFloatY 6.4s ease-in-out infinite;
+}
+
+.lumina-float-delayed {
+  will-change: transform;
+  animation: luminaFloatOrbital 7.8s ease-in-out infinite;
+  animation-delay: -2.6s;
+}
+
+.lumina-shimmer-text {
+  background-size: 220% 220%;
+  animation: luminaShimmerFlow 6s ease-in-out infinite;
+}
+
+.lumina-border-glow {
+  animation: luminaBorderSweep 3.8s ease-in-out infinite;
+}
+
+.lumina-pulse-ring {
+  animation: luminaPulseHalo 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lumina-float-slow,
+  .lumina-float-delayed,
+  .lumina-shimmer-text,
+  .lumina-border-glow,
+  .lumina-pulse-ring,
+  .lumina-aura::before,
+  .lumina-aura::after {
+    animation: none !important;
+  }
+}

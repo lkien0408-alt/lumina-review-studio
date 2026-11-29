@@ -326,8 +326,60 @@ export interface AutoPilotRunLog {
   details: string[];
 }
 
+export type UserPlan = 'guest' | 'free' | 'pro' | 'admin';
+
+export interface QuotaBucketUsage {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface QuotaSnapshot {
+  plan: UserPlan;
+  planLabel: string;
+  dayKey: string;
+  resetAtIso: string;
+  aiCredits: QuotaBucketUsage;
+  renders: QuotaBucketUsage;
+  ttsPreviews: QuotaBucketUsage;
+  aiPosts: QuotaBucketUsage;
+}
+
+export interface DatabaseHealthSnapshot {
+  ok: boolean;
+  dialect: 'postgres' | 'sqlite';
+  label: string;
+  tables: number;
+  latencyMs: number;
+  counts: {
+    users: number;
+    realUsers: number;
+    bots: number;
+    posts: number;
+    comments: number;
+    messages: number;
+    projects: number;
+  };
+}
+
+export interface PublicStats {
+  ok: boolean;
+  dbDialect: 'postgres' | 'sqlite';
+  dbLabel: string;
+  realUsers: number;
+  totalCreators: number;
+  posts: number;
+  comments: number;
+  messages: number;
+  projects: number;
+  onlineNow: number;
+  aiBuiltInReady: boolean;
+}
+
 export interface PublicSettings {
   hasGeminiKey: boolean;
+  aiBuiltInReady?: boolean;
+  aiModelLabel?: string;
   geminiKeyPreview: string;
   hasElevenLabsKey: boolean;
   elevenLabsKeyPreview: string;
@@ -381,6 +433,7 @@ export interface HealthResponse {
     gtts: boolean;
     encoders: Array<{ id: string; label: string; available: boolean }>;
   };
+  database?: DatabaseHealthSnapshot | null;
   settings: PublicSettings;
   projectCount: number;
 }
@@ -478,6 +531,7 @@ export interface AuthUser {
   avatarColor: string;
   avatarUrl?: string;
   coverGradient: string;
+  plan?: UserPlan;
   isGuest: boolean;
   createdAt: string;
   lastSeenAt: string;
@@ -491,6 +545,7 @@ export interface CommunityProfile {
   avatarUrl?: string;
   role: string;
   bio: string;
+  isBot?: boolean;
   lastSeenAt: string;
   createdAt: string;
 }
@@ -498,6 +553,7 @@ export interface CommunityProfile {
 export interface OnlineUser extends CommunityProfile {
   socketId: string;
   status: 'online' | 'in_call' | 'live' | 'in_room';
+  isBot?: boolean;
 }
 
 export interface AttachedProjectCard {

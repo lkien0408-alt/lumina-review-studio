@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dbExecuteSync, dbQuery, dbQueryOne } from './db/database.js';
 import type {
   AutoPilotConfig,
   AutoPilotRunLog,
@@ -29,9 +30,6 @@ export const IS_CONSTRAINED_CLOUD =
   process.env.RENDER === 'true' ||
   process.env.LOW_MEMORY_MODE === '1' ||
   os.totalmem() < 1.5 * 1024 ** 3;
-
-const DB_PATH = path.join(DATA_DIR, 'db.json');
-const SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
 
 export function hasServerCookies(): boolean {
   try {
@@ -99,27 +97,6 @@ export function ensureDirectories(): void {
   }
 }
 
-function atomicWriteJson(filePath: string, data: unknown): void {
-  ensureDirectories();
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
-}
-
-function readJsonSafe<T>(filePath: string, fallback: T): T {
-  ensureDirectories();
-  if (!fs.existsSync(filePath)) {
-    atomicWriteJson(filePath, fallback);
-    return fallback;
-  }
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
 function normalizeProject(p: Project): Project {
   return {
     ...p,
@@ -130,52 +107,165 @@ function normalizeProject(p: Project): Project {
   };
 }
 
-export function getDb(): DatabaseState {
-  const raw = readJsonSafe<Partial<DatabaseState>>(DB_PATH, {});
+// SQL-backed state store (hydrated from SQLite/PostgreSQL on boot, persisted to SQL on every mutation)
+let storeInitialized = false;
+let cacheProjects: Project[] = [];
+const cacheProjectOwners = new Map<string, string | null>();
+let cachePublishJobs: PublishJob[] = [];
+let cacheMemes: MemeAsset[] = [];
+let cacheAutoPilot: AutoPilotConfig = { ...DEFAULT_AUTOPILOT };
+let cacheAutoPilotLogs: AutoPilotRunLog[] = [];
+let cacheStoredSettings: Partial<ServerSettings> = {};
+
+const PUBLIC_BASE_URL = (process.env.RENDER_EXTERNAL_URL || 'http://localhost:4310').replace(/\/$/, '');
+
+function buildDefaultSettings(): ServerSettings {
   return {
-    projects: (raw.projects || []).map(normalizeProject),
-    publishJobs: raw.publishJobs || [],
-    memes: raw.memes || [],
-    autoPilot: { ...DEFAULT_AUTOPILOT, ...(raw.autoPilot || {}) },
-    autoPilotLogs: raw.autoPilotLogs || [],
+    geminiApiKey: process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || '',
+    elevenLabsApiKey: process.env.ELEVENLABS_API_KEY?.trim() || '',
+    youtubeClientId: process.env.YOUTUBE_CLIENT_ID?.trim() || '',
+    youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET?.trim() || '',
+    youtubeRedirectUri:
+      process.env.YOUTUBE_REDIRECT_URI?.trim() || `${PUBLIC_BASE_URL}/api/auth/youtube/callback`,
+    tiktokClientKey: process.env.TIKTOK_CLIENT_KEY?.trim() || '',
+    tiktokClientSecret: process.env.TIKTOK_CLIENT_SECRET?.trim() || '',
+    tiktokRedirectUri:
+      process.env.TIKTOK_REDIRECT_URI?.trim() || `${PUBLIC_BASE_URL}/api/auth/tiktok/callback`,
   };
 }
 
-export function saveDb(db: DatabaseState): void {
-  atomicWriteJson(DB_PATH, db);
+export async function initStoreFromDb(): Promise<void> {
+  if (storeInitialized) return;
+  const [projRows, jobRows, memeRows, apRow, apLogsRow, settingsRow] = await Promise.all([
+    dbQuery<{ owner_user_id: string | null; data_json: string }>(
+      'SELECT owner_user_id, data_json FROM projects ORDER BY updated_at DESC',
+    ),
+    dbQuery<{ data_json: string }>('SELECT data_json FROM publish_jobs ORDER BY created_at DESC'),
+    dbQuery<{ id: string; label: string; file_path: string; url: string; created_at: string }>(
+      'SELECT id, label, file_path, url, created_at FROM memes ORDER BY created_at DESC',
+    ),
+    dbQueryOne<{ value_json: string }>('SELECT value_json FROM app_kv WHERE key = ?', ['autopilot_config']),
+    dbQueryOne<{ value_json: string }>('SELECT value_json FROM app_kv WHERE key = ?', ['autopilot_logs']),
+    dbQueryOne<{ value_json: string }>('SELECT value_json FROM app_kv WHERE key = ?', ['settings']),
+  ]);
+
+  cacheProjectOwners.clear();
+  cacheProjects = projRows
+    .map((r) => {
+      try {
+        const proj = normalizeProject(JSON.parse(r.data_json) as Project);
+        cacheProjectOwners.set(proj.id, r.owner_user_id || null);
+        return proj;
+      } catch {
+        return null;
+      }
+    })
+    .filter((p): p is Project => Boolean(p));
+
+  cachePublishJobs = jobRows
+    .map((r) => {
+      try {
+        return JSON.parse(r.data_json) as PublishJob;
+      } catch {
+        return null;
+      }
+    })
+    .filter((j): j is PublishJob => Boolean(j));
+
+  cacheMemes = memeRows.map((m) => ({
+    id: m.id,
+    label: m.label,
+    filePath: m.file_path,
+    url: m.url,
+    createdAt: m.created_at,
+  }));
+
+  if (apRow?.value_json) {
+    try {
+      cacheAutoPilot = { ...DEFAULT_AUTOPILOT, ...(JSON.parse(apRow.value_json) as Partial<AutoPilotConfig>) };
+    } catch {
+      cacheAutoPilot = { ...DEFAULT_AUTOPILOT };
+    }
+  }
+  if (apLogsRow?.value_json) {
+    try {
+      cacheAutoPilotLogs = (JSON.parse(apLogsRow.value_json) as AutoPilotRunLog[]).slice(0, 25);
+    } catch {
+      cacheAutoPilotLogs = [];
+    }
+  }
+  if (settingsRow?.value_json) {
+    try {
+      cacheStoredSettings = JSON.parse(settingsRow.value_json) as Partial<ServerSettings>;
+    } catch {
+      cacheStoredSettings = {};
+    }
+  }
+
+  storeInitialized = true;
+}
+
+export function getDb(): DatabaseState {
+  return {
+    projects: cacheProjects,
+    publishJobs: cachePublishJobs,
+    memes: cacheMemes,
+    autoPilot: cacheAutoPilot,
+    autoPilotLogs: cacheAutoPilotLogs,
+  };
 }
 
 export function listProjects(): Project[] {
-  const db = getDb();
-  return [...db.projects].sort(
+  return [...cacheProjects].sort(
     (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
   );
 }
 
-export function getProject(id: string): Project | undefined {
-  return getDb().projects.find((p) => p.id === id);
+export function listProjectsForUser(userId: string, isAdmin = false): Project[] {
+  return listProjects().filter((p) => {
+    if (isAdmin) return true;
+    const owner = cacheProjectOwners.get(p.id);
+    return !owner || owner === userId;
+  });
 }
 
-export function upsertProject(project: Project): Project {
-  const db = getDb();
-  const next = normalizeProject({ ...project, updatedAt: new Date().toISOString() });
-  const idx = db.projects.findIndex((p) => p.id === project.id);
+export function getProject(id: string): Project | undefined {
+  return cacheProjects.find((p) => p.id === id);
+}
+
+export function upsertProject(project: Project, ownerUserId?: string): Project {
+  const now = new Date().toISOString();
+  const next = normalizeProject({ ...project, updatedAt: now });
+  const idx = cacheProjects.findIndex((p) => p.id === project.id);
   if (idx >= 0) {
-    db.projects[idx] = next;
+    cacheProjects[idx] = next;
   } else {
-    db.projects.unshift(next);
+    cacheProjects.unshift(next);
   }
-  saveDb(db);
+  if (!cacheProjectOwners.get(next.id) && ownerUserId) {
+    cacheProjectOwners.set(next.id, ownerUserId);
+  }
+  dbExecuteSync(
+    `INSERT INTO projects (id, owner_user_id, title, data_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET
+       owner_user_id = COALESCE(projects.owner_user_id, excluded.owner_user_id),
+       title = excluded.title,
+       data_json = excluded.data_json,
+       updated_at = excluded.updated_at`,
+    [next.id, ownerUserId || null, next.title, JSON.stringify(next), next.createdAt || now, next.updatedAt],
+  );
   return next;
 }
 
 export function deleteProject(id: string): boolean {
-  const db = getDb();
-  const before = db.projects.length;
-  db.projects = db.projects.filter((p) => p.id !== id);
-  db.publishJobs = db.publishJobs.filter((j) => j.projectId !== id);
-  if (db.projects.length !== before) {
-    saveDb(db);
+  const before = cacheProjects.length;
+  cacheProjects = cacheProjects.filter((p) => p.id !== id);
+  cacheProjectOwners.delete(id);
+  cachePublishJobs = cachePublishJobs.filter((j) => j.projectId !== id);
+  if (cacheProjects.length !== before) {
+    dbExecuteSync('DELETE FROM projects WHERE id = ?', [id]);
+    dbExecuteSync('DELETE FROM publish_jobs WHERE project_id = ?', [id]);
     const projDir = path.join(PROJECTS_DIR, id);
     if (fs.existsSync(projDir)) {
       fs.rmSync(projDir, { recursive: true, force: true });
@@ -186,42 +276,55 @@ export function deleteProject(id: string): boolean {
 }
 
 export function listPublishJobs(): PublishJob[] {
-  const db = getDb();
-  return [...db.publishJobs].sort(
+  return [...cachePublishJobs].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
 }
 
 export function upsertPublishJob(job: PublishJob): PublishJob {
-  const db = getDb();
-  const next = { ...job, updatedAt: new Date().toISOString() };
-  const idx = db.publishJobs.findIndex((j) => j.id === job.id);
+  const now = new Date().toISOString();
+  const next = { ...job, updatedAt: now };
+  const idx = cachePublishJobs.findIndex((j) => j.id === job.id);
   if (idx >= 0) {
-    db.publishJobs[idx] = next;
+    cachePublishJobs[idx] = next;
   } else {
-    db.publishJobs.unshift(next);
+    cachePublishJobs.unshift(next);
   }
-  saveDb(db);
+  dbExecuteSync(
+    `INSERT INTO publish_jobs (id, project_id, status, data_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET
+       status = excluded.status,
+       data_json = excluded.data_json,
+       updated_at = excluded.updated_at`,
+    [next.id, next.projectId, next.status, JSON.stringify(next), next.createdAt || now, next.updatedAt],
+  );
   return next;
 }
 
 export function listMemeAssets(): MemeAsset[] {
-  return getDb().memes.filter((m) => fs.existsSync(m.filePath));
+  return cacheMemes.filter((m) => fs.existsSync(m.filePath));
 }
 
 export function addMemeAsset(asset: MemeAsset): MemeAsset {
-  const db = getDb();
-  db.memes.unshift(asset);
-  saveDb(db);
+  cacheMemes.unshift(asset);
+  dbExecuteSync(
+    `INSERT INTO memes (id, label, file_path, url, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET
+       label = excluded.label,
+       file_path = excluded.file_path,
+       url = excluded.url`,
+    [asset.id, asset.label, asset.filePath, asset.url, asset.createdAt],
+  );
   return asset;
 }
 
 export function removeMemeAsset(id: string): boolean {
-  const db = getDb();
-  const target = db.memes.find((m) => m.id === id);
+  const target = cacheMemes.find((m) => m.id === id);
   if (!target) return false;
-  db.memes = db.memes.filter((m) => m.id !== id);
-  saveDb(db);
+  cacheMemes = cacheMemes.filter((m) => m.id !== id);
+  dbExecuteSync('DELETE FROM memes WHERE id = ?', [id]);
   if (fs.existsSync(target.filePath)) {
     fs.unlinkSync(target.filePath);
   }
@@ -229,83 +332,85 @@ export function removeMemeAsset(id: string): boolean {
 }
 
 export function getAutoPilotConfig(): AutoPilotConfig {
-  return getDb().autoPilot;
+  return cacheAutoPilot;
 }
 
 export function updateAutoPilotConfig(patch: Partial<AutoPilotConfig>): AutoPilotConfig {
-  const db = getDb();
-  db.autoPilot = { ...db.autoPilot, ...patch };
-  saveDb(db);
-  return db.autoPilot;
+  cacheAutoPilot = { ...cacheAutoPilot, ...patch };
+  dbExecuteSync(
+    `INSERT INTO app_kv (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    ['autopilot_config', JSON.stringify(cacheAutoPilot), new Date().toISOString()],
+  );
+  return cacheAutoPilot;
 }
 
 export function listAutoPilotLogs(): AutoPilotRunLog[] {
-  return getDb().autoPilotLogs.slice(0, 25);
+  return cacheAutoPilotLogs.slice(0, 25);
 }
 
 export function upsertAutoPilotLog(log: AutoPilotRunLog): AutoPilotRunLog {
-  const db = getDb();
-  const idx = db.autoPilotLogs.findIndex((l) => l.id === log.id);
+  const idx = cacheAutoPilotLogs.findIndex((l) => l.id === log.id);
   if (idx >= 0) {
-    db.autoPilotLogs[idx] = log;
+    cacheAutoPilotLogs[idx] = log;
   } else {
-    db.autoPilotLogs.unshift(log);
-    db.autoPilotLogs = db.autoPilotLogs.slice(0, 25);
+    cacheAutoPilotLogs.unshift(log);
+    cacheAutoPilotLogs = cacheAutoPilotLogs.slice(0, 25);
   }
-  saveDb(db);
+  dbExecuteSync(
+    `INSERT INTO app_kv (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    ['autopilot_logs', JSON.stringify(cacheAutoPilotLogs), new Date().toISOString()],
+  );
   return log;
 }
 
-const PUBLIC_BASE_URL = (process.env.RENDER_EXTERNAL_URL || 'http://localhost:4310').replace(/\/$/, '');
-
-const DEFAULT_SETTINGS: ServerSettings = {
-  geminiApiKey: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '',
-  elevenLabsApiKey: process.env.ELEVENLABS_API_KEY || '',
-  youtubeClientId: process.env.YOUTUBE_CLIENT_ID || '',
-  youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET || '',
-  youtubeRedirectUri:
-    process.env.YOUTUBE_REDIRECT_URI || `${PUBLIC_BASE_URL}/api/auth/youtube/callback`,
-  tiktokClientKey: process.env.TIKTOK_CLIENT_KEY || '',
-  tiktokClientSecret: process.env.TIKTOK_CLIENT_SECRET || '',
-  tiktokRedirectUri:
-    process.env.TIKTOK_REDIRECT_URI || `${PUBLIC_BASE_URL}/api/auth/tiktok/callback`,
-};
-
 export function getSettings(): ServerSettings {
-  const stored = readJsonSafe<Partial<ServerSettings>>(SETTINGS_PATH, {});
+  const defaults = buildDefaultSettings();
+  const stored = cacheStoredSettings;
+  // Environment-provisioned Gemini key takes precedence so built-in Pro AI always works out-of-the-box
+  const envGemini = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || '';
   return {
-    ...DEFAULT_SETTINGS,
+    ...defaults,
     ...stored,
-    geminiApiKey: stored.geminiApiKey?.trim() || DEFAULT_SETTINGS.geminiApiKey,
-    elevenLabsApiKey: stored.elevenLabsApiKey?.trim() || DEFAULT_SETTINGS.elevenLabsApiKey,
-    youtubeClientId: stored.youtubeClientId?.trim() || DEFAULT_SETTINGS.youtubeClientId,
-    youtubeClientSecret: stored.youtubeClientSecret?.trim() || DEFAULT_SETTINGS.youtubeClientSecret,
-    youtubeRedirectUri: stored.youtubeRedirectUri?.trim() || DEFAULT_SETTINGS.youtubeRedirectUri,
-    tiktokClientKey: stored.tiktokClientKey?.trim() || DEFAULT_SETTINGS.tiktokClientKey,
-    tiktokClientSecret: stored.tiktokClientSecret?.trim() || DEFAULT_SETTINGS.tiktokClientSecret,
-    tiktokRedirectUri: stored.tiktokRedirectUri?.trim() || DEFAULT_SETTINGS.tiktokRedirectUri,
+    geminiApiKey: envGemini || stored.geminiApiKey?.trim() || defaults.geminiApiKey,
+    elevenLabsApiKey: stored.elevenLabsApiKey?.trim() || defaults.elevenLabsApiKey,
+    youtubeClientId: stored.youtubeClientId?.trim() || defaults.youtubeClientId,
+    youtubeClientSecret: stored.youtubeClientSecret?.trim() || defaults.youtubeClientSecret,
+    youtubeRedirectUri: stored.youtubeRedirectUri?.trim() || defaults.youtubeRedirectUri,
+    tiktokClientKey: stored.tiktokClientKey?.trim() || defaults.tiktokClientKey,
+    tiktokClientSecret: stored.tiktokClientSecret?.trim() || defaults.tiktokClientSecret,
+    tiktokRedirectUri: stored.tiktokRedirectUri?.trim() || defaults.tiktokRedirectUri,
   };
 }
 
 export function updateSettings(patch: Partial<ServerSettings>): ServerSettings {
   const current = getSettings();
   const merged: ServerSettings = { ...current, ...patch };
-  atomicWriteJson(SETTINGS_PATH, merged);
+  cacheStoredSettings = merged;
+  dbExecuteSync(
+    `INSERT INTO app_kv (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    ['settings', JSON.stringify(merged), new Date().toISOString()],
+  );
   return merged;
 }
 
 function maskSecret(val: string): string {
   const trimmed = (val || '').trim();
   if (!trimmed) return '';
-  if (trimmed.length <= 8) return '••••••••';
-  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+  if (trimmed.length <= 6) return '••••';
+  return `••••${trimmed.slice(-4)}`;
 }
 
 export function getPublicSettings(): PublicSettings {
   const s = getSettings();
+  const hasGemini = Boolean(s.geminiApiKey?.trim());
   return {
-    hasGeminiKey: Boolean(s.geminiApiKey?.trim()),
-    geminiKeyPreview: maskSecret(s.geminiApiKey),
+    hasGeminiKey: hasGemini,
+    aiBuiltInReady: hasGemini,
+    aiModelLabel: 'AI Lumina Pro • 11 Ngôn Ngữ',
+    geminiKeyPreview: hasGemini ? maskSecret(s.geminiApiKey) : '',
     hasElevenLabsKey: Boolean(s.elevenLabsApiKey?.trim()),
     elevenLabsKeyPreview: maskSecret(s.elevenLabsApiKey),
     hasServerCookies: hasServerCookies(),

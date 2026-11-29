@@ -108,7 +108,7 @@ export async function generateLyriaBgm(
   const settings = getSettings();
   const apiKey = settings.geminiApiKey?.trim();
   if (!apiKey) {
-    throw new Error('Cần nhập Gemini API Key trong Cài đặt để tạo nhạc gốc bằng Lyria 3.5.');
+    throw new Error('Hệ thống AI Lumina cần cấu hình máy chủ để tạo nhạc gốc.');
   }
 
   const client = new GoogleGenAI({ apiKey });
@@ -123,7 +123,7 @@ export async function generateLyriaBgm(
 
   const audioData = interaction.output_audio?.data;
   if (!audioData) {
-    throw new Error('Lyria 3.5 không trả về dữ liệu âm thanh (cần tài khoản Paid tier Gemini API).');
+    throw new Error('Dịch vụ tạo nhạc AI Lumina hiện tạm bận, vui lòng thử lại sau.');
   }
 
   const outPath = path.join(projectDir, 'lyria_bgm.wav');

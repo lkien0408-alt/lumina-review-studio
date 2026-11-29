@@ -113,6 +113,7 @@ async def synth_scene(
     base_rate: int,
     base_pitch: int,
     edge_state: dict,
+    fast: bool = False,
 ) -> dict:
     emotion = scene.get("emotion", "neutral")
     d_rate, d_pitch = EMOTION_OFFSETS.get(emotion, (0, 0))
@@ -127,13 +128,15 @@ async def synth_scene(
     last_error: Exception | None = None
 
     if not edge_state.get("disabled"):
-        for attempt in range(1, 3):
-            rate_str = "+0%" if attempt == 2 else format_offset(final_rate, "%")
-            pitch_str = "+0Hz" if attempt == 2 else format_offset(final_pitch, "Hz")
+        max_attempts = 1 if fast else 2
+        edge_timeout = 3.5 if fast else 8.0
+        for attempt in range(1, max_attempts + 1):
+            rate_str = "+0%" if (attempt == 2 or fast) else format_offset(final_rate, "%")
+            pitch_str = "+0Hz" if (attempt == 2 or fast) else format_offset(final_pitch, "Hz")
             try:
                 audio_buf, words = await asyncio.wait_for(
                     _fetch_edge_audio(text, voice, rate_str, pitch_str),
-                    timeout=8.0,
+                    timeout=edge_timeout,
                 )
                 with open(out_path, "wb") as f:
                     f.write(audio_buf)
@@ -147,7 +150,7 @@ async def synth_scene(
                 }
             except Exception as exc:
                 last_error = exc
-                if attempt < 2:
+                if attempt < max_attempts:
                     await asyncio.sleep(0.35)
         edge_state["disabled"] = True
 
@@ -184,6 +187,7 @@ async def run_all(args: argparse.Namespace) -> dict:
         return {"ok": True, "scenes": [], "gttsFallbackCount": 0}
 
     edge_state = {"disabled": False}
+    fast_mode = bool(getattr(args, "fast", False))
     res0 = await synth_scene(
         scenes[0],
         0,
@@ -193,6 +197,7 @@ async def run_all(args: argparse.Namespace) -> dict:
         base_rate,
         base_pitch,
         edge_state,
+        fast=fast_mode,
     )
 
     if len(scenes) > 1:
@@ -209,6 +214,7 @@ async def run_all(args: argparse.Namespace) -> dict:
                     base_rate,
                     base_pitch,
                     edge_state,
+                    fast=fast_mode,
                 )
 
         rest = await asyncio.gather(
@@ -230,6 +236,7 @@ def main() -> None:
     parser.add_argument("--lang", default="vi-VN")
     parser.add_argument("--rate", default="+0%")
     parser.add_argument("--pitch", default="+0Hz")
+    parser.add_argument("--fast", action="store_true")
     args = parser.parse_args()
 
     try:

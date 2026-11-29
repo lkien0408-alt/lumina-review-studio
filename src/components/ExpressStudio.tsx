@@ -24,12 +24,20 @@ import {
 } from 'lucide-react';
 import { api, formatSec, formatViews } from '../lib/api';
 import { STUDIO_BLUEPRINTS, type StudioBlueprint } from '../lib/blueprints';
+import {
+  getCachedPreviewUrl,
+  preloadPreviewAudio,
+  setCachedPreviewUrl,
+  syncVoicePreviewManifest,
+  voicePreviewKey,
+} from '../lib/voicePreviewCache';
 import { useStudio } from '../context/StudioContext';
 import {
   AnimatedSegmentedControl,
   AnimatedVoiceWave,
   EASE_APPLE,
   LiquidOptionChip,
+  ScrollReveal,
   SPRING_SNAPPY,
   VisualLanguagePicker,
 } from './MotionPrimitives';
@@ -103,6 +111,25 @@ export function ExpressStudio() {
     api.listVoices().then((r) => setVoices(r.voices)).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    syncVoicePreviewManifest(outputLanguage, voiceEngine, voiceId).catch(() => {});
+    const refreshTimer = window.setTimeout(() => {
+      if (active) {
+        syncVoicePreviewManifest(outputLanguage, voiceEngine, voiceId).catch(() => {});
+      }
+    }, 10000);
+    return () => {
+      active = false;
+      window.clearTimeout(refreshTimer);
+    };
+  }, [outputLanguage]);
+
+  useEffect(() => {
+    const url = getCachedPreviewUrl(voicePreviewKey(voiceEngine, voiceId, outputLanguage));
+    if (url) preloadPreviewAudio(url);
+  }, [voiceEngine, voiceId, outputLanguage]);
+
   const expressFilteredVoices = voices.filter(
     (v) =>
       v.engine === voiceEngine &&
@@ -135,6 +162,14 @@ export function ExpressStudio() {
       togglePlayAudio(previewKey, '');
       return;
     }
+
+    const cacheKey = voicePreviewKey(voiceEngine, voiceId, outputLanguage);
+    const cachedUrl = getCachedPreviewUrl(cacheKey);
+    if (cachedUrl) {
+      togglePlayAudio(previewKey, cachedUrl);
+      return;
+    }
+
     setAuditioningVoice(true);
     try {
       const res = await api.previewVoice({
@@ -143,6 +178,10 @@ export function ExpressStudio() {
         outputLanguage,
       });
       if (res.notice) notify(res.notice, 'success');
+      if (res.engineUsed === voiceEngine) {
+        setCachedPreviewUrl(voicePreviewKey(res.engineUsed, res.voiceUsed, outputLanguage), res.audioUrl);
+        setCachedPreviewUrl(cacheKey, res.audioUrl);
+      }
       togglePlayAudio(previewKey, res.audioUrl);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Không nghe thử được giọng đọc', 'error');
@@ -225,9 +264,9 @@ export function ExpressStudio() {
   return (
     <div className="space-y-5 w-full min-w-0">
       {/* Main Interactive Studio Card */}
-      <div className="apple-card p-4 sm:p-6 lg:p-7 space-y-6">
+      <div className="apple-card cinema-spotlight p-4 sm:p-6 lg:p-7 space-y-6">
         <div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-xs font-semibold mb-2.5">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-xs font-semibold mb-2.5 lumina-border-glow">
             <Zap className="w-3.5 h-3.5" />
             Quy Trình Tự Động 1 Chạm
           </div>
@@ -433,7 +472,7 @@ export function ExpressStudio() {
                   <span className="text-xs font-bold text-[var(--accent-blue)] flex items-center gap-1.5">
                     <Wand2 className="w-3.5 h-3.5" />
                     {lastAiReport.usedAi
-                      ? 'Gemini 4 Hydrogen đã tự nâng cấp dự án'
+                      ? 'AI Lumina đã tự nâng cấp dự án'
                       : 'Tối ưu thông minh đã áp dụng'}
                   </span>
                   <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[var(--accent-green-soft)] text-[var(--accent-green)] tabular-nums">
@@ -492,7 +531,7 @@ export function ExpressStudio() {
                     {eng === 'edge'
                       ? 'Neural 0đ'
                       : eng === 'gemini'
-                        ? 'Gemini 3.8'
+                        ? 'AI Lumina'
                         : 'ElevenLabs'}
                   </button>
                 ))}
@@ -803,7 +842,8 @@ export function ExpressStudio() {
 
       {/* Hot Discovery Carousel (Persists across tab switches!) */}
       {hotItems.length > 0 && (
-        <div className="apple-card p-4 sm:p-6 space-y-4">
+        <ScrollReveal>
+          <div className="apple-card cinema-spotlight p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-semibold tracking-tight flex items-center gap-2">
               <Flame className="w-4 h-4 text-[var(--accent-amber)]" />
@@ -912,6 +952,7 @@ export function ExpressStudio() {
             ))}
           </div>
         </div>
+        </ScrollReveal>
       )}
 
       {/* Finished Output & Viral Titles */}

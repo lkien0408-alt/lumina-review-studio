@@ -12,6 +12,7 @@ export interface CommunityProfile {
   avatarUrl?: string;
   role: string;
   bio: string;
+  isBot?: boolean;
   lastSeenAt: string;
   createdAt: string;
 }
@@ -19,6 +20,7 @@ export interface CommunityProfile {
 export interface OnlineUser extends CommunityProfile {
   socketId: string;
   status: 'online' | 'in_call' | 'live' | 'in_room';
+  isBot?: boolean;
 }
 
 export interface AttachedProjectCard {

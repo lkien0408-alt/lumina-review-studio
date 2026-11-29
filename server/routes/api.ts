@@ -1,38 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleGenAI } from '@google/genai';
+import { Buffer } from 'node:buffer';
+import { createInteractionWithFallback, GEMINI_FAST_TEXT_CHAIN } from '../services/geminiClient.js';
 import express from 'express';
 import multer from 'multer';
 import { v4 as uuid } from 'uuid';
-import {
-  COOKIES_PATH,
-  DEFAULT_PRO_AUDIO,
-  DEFAULT_PRO_RENDER,
-  deleteProject,
-  getAutoPilotConfig,
-  getProject,
-  getProjectDir,
-  getPublicSettings,
-  getSettings,
-  listAutoPilotLogs,
-  listProjects,
-  listPublishJobs,
-  toMediaUrl,
-  updateAutoPilotConfig,
-  UPLOADS_DIR,
-  updateSettings,
-  upsertProject,
-  upsertPublishJob,
-} from '../store.js';
-import type {
-  AspectRatio,
-  BgmPresetId,
-  NicheType,
-  OutputLanguage,
-  Project,
-  SourceRegion,
-  ToneType,
-} from '../types.js';
+import { getDatabaseHealth } from '../db/database.js';
+import { getRequestAuthUser, requireAuth, requireQuota } from '../services/authService.js';
+import { consumeUserQuota } from '../services/quotaService.js';
 import {
   discoverHotVideos,
   getExpressStatus,
@@ -43,6 +18,7 @@ import {
   startServerAzJob,
 } from '../services/autopilotService.js';
 import { ensureBuiltinBgm, generateLyriaBgm, listBgmPresets } from '../services/bgmService.js';
+import { listOnlineUsers } from '../services/communityRealtime.js';
 import { applyComplianceAutoFix, evaluateCompliance } from '../services/complianceService.js';
 import {
   checkSystemCapabilities,
@@ -72,9 +48,42 @@ import { disconnectTiktok, getTiktokAuthUrl, handleTiktokCallback } from '../ser
 import {
   generateProjectVoiceover,
   generateVoicePreviewSample,
+  getCachedVoicePreview,
+  getCachedVoicePreviewManifest,
   VOICE_CATALOG,
 } from '../services/ttsService.js';
 import { disconnectYoutube, getYoutubeAuthUrl, handleYoutubeCallback } from '../services/youtubeService.js';
+import {
+  COOKIES_PATH,
+  DEFAULT_PRO_AUDIO,
+  DEFAULT_PRO_RENDER,
+  deleteProject,
+  getAutoPilotConfig,
+  getProject,
+  getProjectDir,
+  getPublicSettings,
+  getSettings,
+  listAutoPilotLogs,
+  listProjects,
+  listProjectsForUser,
+  listPublishJobs,
+  toMediaUrl,
+  updateAutoPilotConfig,
+  UPLOADS_DIR,
+  updateSettings,
+  upsertProject,
+  upsertPublishJob,
+} from '../store.js';
+import type {
+  AspectRatio,
+  BgmPresetId,
+  NicheType,
+  OutputLanguage,
+  Project,
+  PublicStats,
+  SourceRegion,
+  ToneType,
+} from '../types.js';
 
 const upload = multer({
   dest: UPLOADS_DIR,
@@ -174,14 +183,43 @@ export function createApiRouter() {
   const router = express.Router();
 
   router.get('/health', async (_req, res) => {
-    const capabilities = await checkSystemCapabilities();
+    const [capabilities, database] = await Promise.all([
+      checkSystemCapabilities(),
+      getDatabaseHealth().catch(() => null),
+    ]);
     res.json({
       ok: true,
       capabilities,
+      database,
       settings: getPublicSettings(),
       projectCount: listProjects().length,
       languages: LANGUAGE_META,
     });
+  });
+
+  // Live SQL-backed public stats (zero hardcoded fake counts!)
+  router.get('/stats/public', async (_req, res) => {
+    try {
+      const db = await getDatabaseHealth();
+      const onlineNow = listOnlineUsers().length;
+      const pubSettings = getPublicSettings();
+      const stats: PublicStats = {
+        ok: true,
+        dbDialect: db.dialect,
+        dbLabel: db.label,
+        realUsers: db.counts.realUsers,
+        totalCreators: db.counts.users,
+        posts: db.counts.posts,
+        comments: db.counts.comments,
+        messages: db.counts.messages,
+        projects: db.counts.projects,
+        onlineNow,
+        aiBuiltInReady: pubSettings.aiBuiltInReady,
+      };
+      res.json(stats);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   router.get('/capabilities/encoders', async (_req, res) => {
@@ -228,12 +266,13 @@ export function createApiRouter() {
     }
   });
 
-  // Settings
+  // Public Settings Snapshot (zero secret leaks)
   router.get('/settings', (_req, res) => {
     res.json({ ok: true, settings: getPublicSettings() });
   });
 
-  router.put('/settings', (req, res) => {
+  router.put('/settings', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
     const body = req.body as Record<string, string | undefined>;
     const patch: Record<string, string> = {};
     const fields = [
@@ -248,6 +287,9 @@ export function createApiRouter() {
     ] as const;
 
     for (const f of fields) {
+      if (f === 'geminiApiKey' && user.plan !== 'admin') {
+        continue; // Regular users use built-in server Gemini Pro automatically
+      }
       if (typeof body[f] === 'string') {
         patch[f] = body[f]!.trim();
       }
@@ -256,8 +298,8 @@ export function createApiRouter() {
     res.json({ ok: true, settings: getPublicSettings() });
   });
 
-  // Server-side Cookies Vault (so URL downloads from Douyin/Bilibili/TikTok run 100% on server)
-  router.post('/settings/cookies', upload.single('cookies'), (req, res) => {
+  // Server-side Cookies Vault
+  router.post('/settings/cookies', requireAuth, upload.single('cookies'), (req, res) => {
     try {
       let content = '';
       if (req.file?.path) {
@@ -265,7 +307,7 @@ export function createApiRouter() {
         try {
           fs.unlinkSync(req.file.path);
         } catch {
-          // ignore cleanup failure
+          // ignore
         }
       } else if (typeof req.body?.cookiesText === 'string') {
         content = req.body.cookiesText;
@@ -298,7 +340,7 @@ export function createApiRouter() {
     }
   });
 
-  router.delete('/settings/cookies', (_req, res) => {
+  router.delete('/settings/cookies', requireAuth, (_req, res) => {
     try {
       if (fs.existsSync(COOKIES_PATH)) {
         fs.unlinkSync(COOKIES_PATH);
@@ -312,34 +354,34 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/settings/test-gemini', async (req, res) => {
+  router.post('/settings/test-gemini', requireAuth, async (req, res) => {
     try {
+      const user = (await getRequestAuthUser(req))!;
       const candidateKey =
-        (req.body?.geminiApiKey as string | undefined)?.trim() || getSettings().geminiApiKey?.trim();
+        (user.plan === 'admin' ? (req.body?.geminiApiKey as string | undefined)?.trim() : undefined) ||
+        getSettings().geminiApiKey?.trim();
       if (!candidateKey) {
-        res.status(400).json({ ok: false, message: 'Vui lòng nhập Gemini API Key trước khi kiểm tra.' });
+        res.status(400).json({ ok: false, message: 'Hệ thống AI Lumina hiện đang bảo trì cấu hình.' });
         return;
       }
-      const ai = new GoogleGenAI({ apiKey: candidateKey });
-      const out = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
+      const out = await createInteractionWithFallback(candidateKey, GEMINI_FAST_TEXT_CHAIN, {
         input: 'Reply with a single word: OK',
       });
       res.json({
         ok: true,
-        message: 'Kết nối Gemini API thành công (gemini-4-hydrogen sẵn sàng)!',
+        message: 'Hệ thống AI Lumina đang hoạt động ổn định và sẵn sàng!',
         reply: out.output_text,
       });
     } catch (err) {
       res.status(400).json({
         ok: false,
-        message: `Kiểm tra Gemini API thất bại: ${err instanceof Error ? err.message : String(err)}`,
+        message: `Kiểm tra AI Lumina thất bại: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
   });
 
   // Hot Video Discovery & Auto-Pilot
-  router.post('/discover/hot', async (req, res) => {
+  router.post('/discover/hot', requireAuth, requireQuota({ aiCredits: 1 }), async (req, res) => {
     try {
       const items = await discoverHotVideos({
         topics: req.body?.topics,
@@ -354,25 +396,25 @@ export function createApiRouter() {
     }
   });
 
-  router.get('/autopilot/config', (_req, res) => {
+  router.get('/autopilot/config', requireAuth, (_req, res) => {
     res.json({ ok: true, config: getAutoPilotConfig(), logs: listAutoPilotLogs() });
   });
 
-  router.put('/autopilot/config', (req, res) => {
+  router.put('/autopilot/config', requireAuth, (req, res) => {
     const updated = updateAutoPilotConfig(req.body || {});
     res.json({ ok: true, config: updated });
   });
 
-  router.post('/autopilot/run', async (_req, res) => {
+  router.post('/autopilot/run', requireAuth, requireQuota({ aiCredits: 2, renders: 1 }), async (_req, res) => {
     runAutoPilotCycle(true).catch((err) => console.error('[AutoPilot Error]', err));
     res.json({ ok: true, started: true, logs: listAutoPilotLogs() });
   });
 
-  router.get('/autopilot/logs', (_req, res) => {
+  router.get('/autopilot/logs', requireAuth, (_req, res) => {
     res.json({ ok: true, logs: listAutoPilotLogs(), config: getAutoPilotConfig() });
   });
 
-  router.post('/autopilot/ai-tune', async (req, res) => {
+  router.post('/autopilot/ai-tune', requireAuth, requireQuota({ aiCredits: 2 }), async (req, res) => {
     try {
       const merged = { ...getAutoPilotConfig(), ...(req.body || {}) };
       const result = await aiTuneAutoPilotConfig(merged);
@@ -400,7 +442,7 @@ export function createApiRouter() {
     });
   });
 
-  router.post('/memes/upload', upload.single('image'), (req, res) => {
+  router.post('/memes/upload', requireAuth, upload.single('image'), (req, res) => {
     if (!req.file) {
       res.status(400).json({ ok: false, message: 'Thiếu file ảnh meme (PNG/JPG/WebP).' });
       return;
@@ -413,22 +455,23 @@ export function createApiRouter() {
     res.json({ ok: true, meme: asset });
   });
 
-  router.delete('/memes/:id', (req, res) => {
-    const ok = deleteMemeById(req.params.id);
+  router.delete('/memes/:id', requireAuth, (req, res) => {
+    const ok = deleteMemeById(String(req.params.id));
     res.json({ ok });
   });
 
-  // Projects
-  router.get('/projects', (_req, res) => {
-    const items = listProjects().map((p) => ({
+  // Projects (scoped per user + shared unowned demos)
+  router.get('/projects', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const items = listProjectsForUser(user.userId, user.plan === 'admin').map((p) => ({
       ...p,
       complianceScore: evaluateCompliance(p).score,
     }));
     res.json({ ok: true, projects: items });
   });
 
-  router.get('/projects/:id', (req, res) => {
-    const p = getProject(req.params.id);
+  router.get('/projects/:id', requireAuth, (req, res) => {
+    const p = getProject(String(req.params.id));
     if (!p) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
       return;
@@ -436,8 +479,9 @@ export function createApiRouter() {
     res.json({ ok: true, ...enrichProject(p) });
   });
 
-  router.patch('/projects/:id', (req, res) => {
-    const existing = getProject(req.params.id);
+  router.patch('/projects/:id', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const existing = getProject(String(req.params.id));
     if (!existing) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
       return;
@@ -458,18 +502,19 @@ export function createApiRouter() {
       complianceConfig: { ...existing.complianceConfig, ...(patch.complianceConfig || {}) },
       seo: { ...existing.seo, ...(patch.seo || {}) },
     };
-    const saved = upsertProject(updated);
+    const saved = upsertProject(updated, user.userId);
     res.json({ ok: true, ...enrichProject(saved) });
   });
 
-  router.delete('/projects/:id', (req, res) => {
-    const removed = deleteProject(req.params.id);
+  router.delete('/projects/:id', requireAuth, (req, res) => {
+    const removed = deleteProject(String(req.params.id));
     res.json({ ok: removed });
   });
 
-  // Clean sample clip starter (zero dev/demo wording)
-  router.post('/projects/demo', async (req, res) => {
+  // Clean sample clip starter
+  router.post('/projects/demo', requireAuth, async (req, res) => {
     try {
+      const user = (await getRequestAuthUser(req))!;
       const format: AspectRatio = req.body?.format === '16:9' ? '16:9' : '9:16';
       const id = uuid();
       const projDir = getProjectDir(id);
@@ -481,12 +526,12 @@ export function createApiRouter() {
         platform: 'studio',
         sourceRegion: 'GLOBAL',
         sourceUrl: '',
-        uploader: 'Lumina Studio',
+        uploader: user.displayName || 'Lumina Studio',
         sourcePath,
         mediaInfo,
         targetFormat: format,
       });
-      const saved = upsertProject(proj);
+      const saved = upsertProject(proj, user.userId);
       res.json({ ok: true, ...enrichProject(saved) });
     } catch (err) {
       res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
@@ -494,7 +539,8 @@ export function createApiRouter() {
   });
 
   // Global URL Import
-  router.post('/projects/import-url', upload.single('cookies'), async (req, res) => {
+  router.post('/projects/import-url', requireAuth, upload.single('cookies'), async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
     const url = (req.body?.url as string | undefined)?.trim();
     if (!url) {
       res.status(400).json({ ok: false, message: 'Vui lòng dán đường dẫn video.' });
@@ -519,7 +565,7 @@ export function createApiRouter() {
         sourcePath: fetched.filepath,
         mediaInfo,
       });
-      const saved = upsertProject(proj);
+      const saved = upsertProject(proj, user.userId);
       res.json({ ok: true, ...enrichProject(saved) });
     } catch (err) {
       if (fs.existsSync(projDir)) {
@@ -535,11 +581,12 @@ export function createApiRouter() {
   });
 
   // Upload local video MP4/MOV
-  router.post('/projects/upload', upload.single('video'), async (req, res) => {
+  router.post('/projects/upload', requireAuth, upload.single('video'), async (req, res) => {
     if (!req.file) {
       res.status(400).json({ ok: false, message: 'Không nhận được file video upload.' });
       return;
     }
+    const user = (await getRequestAuthUser(req))!;
     const id = uuid();
     const projDir = getProjectDir(id);
     try {
@@ -554,11 +601,11 @@ export function createApiRouter() {
         platform: 'upload',
         sourceRegion: 'GLOBAL',
         sourceUrl: '',
-        uploader: 'Tệp cục bộ',
+        uploader: user.displayName || 'Tệp cục bộ',
         sourcePath: targetPath,
         mediaInfo,
       });
-      const saved = upsertProject(proj);
+      const saved = upsertProject(proj, user.userId);
       res.json({ ok: true, ...enrichProject(saved) });
     } catch (err) {
       if (fs.existsSync(projDir)) {
@@ -569,21 +616,27 @@ export function createApiRouter() {
   });
 
   // Express 1-Click Pipeline
-  router.post('/projects/:id/express-run', (req, res) => {
-    const proj = getProject(req.params.id);
-    if (!proj) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-      return;
-    }
-    runExpressPipeline(proj.id, req.body || {}).catch((err) =>
-      console.error('[Express Error]', err),
-    );
-    res.json({ ok: true, started: true, status: getExpressStatus(proj.id) });
-  });
+  router.post(
+    '/projects/:id/express-run',
+    requireAuth,
+    requireQuota({ aiCredits: 3, renders: 1 }),
+    (req, res) => {
+      const proj = getProject(String(req.params.id));
+      if (!proj) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+        return;
+      }
+      runExpressPipeline(proj.id, req.body || {}).catch((err) =>
+        console.error('[Express Error]', err),
+      );
+      res.json({ ok: true, started: true, status: getExpressStatus(proj.id) });
+    },
+  );
 
-  router.get('/projects/:id/express-status', (req, res) => {
-    const status = getExpressStatus(req.params.id);
-    const proj = getProject(req.params.id);
+  router.get('/projects/:id/express-status', requireAuth, (req, res) => {
+    const id = String(req.params.id);
+    const status = getExpressStatus(id);
+    const proj = getProject(id);
     res.json({
       ok: true,
       expressStatus: status,
@@ -591,19 +644,24 @@ export function createApiRouter() {
     });
   });
 
-  // Full Server A-Z Async Job (bypasses Render 60s HTTP timeout completely)
-  router.post('/express/auto', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    if (typeof body.projectId === 'string' && body.projectId && !getProject(body.projectId)) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án trên server.' });
-      return;
-    }
-    const job = startServerAzJob(body);
-    res.json({ ok: true, job });
-  });
+  // Full Server A-Z Async Job
+  router.post(
+    '/express/auto',
+    requireAuth,
+    requireQuota({ aiCredits: 3, renders: 1 }),
+    (req, res) => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      if (typeof body.projectId === 'string' && body.projectId && !getProject(body.projectId)) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án trên server.' });
+        return;
+      }
+      const job = startServerAzJob(body);
+      res.json({ ok: true, job });
+    },
+  );
 
-  router.get('/express/jobs/:jobId', (req, res) => {
-    const job = getServerAzJob(req.params.jobId);
+  router.get('/express/jobs/:jobId', requireAuth, (req, res) => {
+    const job = getServerAzJob(String(req.params.jobId));
     if (!job) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ A-Z trên server.' });
       return;
@@ -616,137 +674,183 @@ export function createApiRouter() {
     });
   });
 
-  router.get('/jobs/active', (_req, res) => {
+  router.get('/jobs/active', requireAuth, (_req, res) => {
     res.json({ ok: true, jobs: listActiveServerJobs() });
   });
 
   // Script & Viral SEO
-  router.post('/projects/:id/script/generate', async (req, res) => {
-    try {
-      const proj = getProject(req.params.id);
-      if (!proj) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-        return;
+  router.post(
+    '/projects/:id/script/generate',
+    requireAuth,
+    requireQuota({ aiCredits: 2 }),
+    async (req, res) => {
+      try {
+        const proj = getProject(String(req.params.id));
+        if (!proj) {
+          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+          return;
+        }
+        const niche = (req.body?.niche as NicheType) || proj.niche;
+        const tone = (req.body?.tone as ToneType) || proj.tone;
+        const targetFormat = (req.body?.targetFormat as AspectRatio) || proj.targetFormat;
+        const outputLanguage = (req.body?.outputLanguage as OutputLanguage) || proj.outputLanguage;
+        const customAngle = (req.body?.customAngle as string | undefined) || '';
+        const useVocalTags = req.body?.useVocalTags !== false;
+        const autoInsertMemes = req.body?.autoInsertMemes !== false;
+
+        const result = await generateReviewScript(proj, {
+          niche,
+          tone,
+          targetFormat,
+          outputLanguage,
+          customAngle,
+          useVocalTags,
+          autoInsertMemes,
+        });
+
+        const saved = upsertProject({
+          ...proj,
+          title: result.projectTitle || proj.title,
+          outputLanguage,
+          niche,
+          tone,
+          targetFormat,
+          visualConfig: { ...proj.visualConfig, aspectRatio: targetFormat },
+          scenes: result.scenes,
+          seo: result.seo,
+        });
+
+        res.json({
+          ok: true,
+          usedAi: result.usedAi,
+          modelUsed: result.modelUsed,
+          ...enrichProject(saved),
+        });
+      } catch (err) {
+        res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
       }
-      const niche = (req.body?.niche as NicheType) || proj.niche;
-      const tone = (req.body?.tone as ToneType) || proj.tone;
-      const targetFormat = (req.body?.targetFormat as AspectRatio) || proj.targetFormat;
-      const outputLanguage = (req.body?.outputLanguage as OutputLanguage) || proj.outputLanguage;
-      const customAngle = (req.body?.customAngle as string | undefined) || '';
-      const useVocalTags = req.body?.useVocalTags !== false;
-      const autoInsertMemes = req.body?.autoInsertMemes !== false;
+    },
+  );
 
-      const result = await generateReviewScript(proj, {
-        niche,
-        tone,
-        targetFormat,
-        outputLanguage,
-        customAngle,
-        useVocalTags,
-        autoInsertMemes,
-      });
-
-      const saved = upsertProject({
-        ...proj,
-        title: result.projectTitle || proj.title,
-        outputLanguage,
-        niche,
-        tone,
-        targetFormat,
-        visualConfig: { ...proj.visualConfig, aspectRatio: targetFormat },
-        scenes: result.scenes,
-        seo: result.seo,
-      });
-
-      res.json({
-        ok: true,
-        usedAi: result.usedAi,
-        modelUsed: result.modelUsed,
-        ...enrichProject(saved),
-      });
-    } catch (err) {
-      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.post('/projects/:id/seo/viral', async (req, res) => {
-    try {
-      const proj = getProject(req.params.id);
-      if (!proj) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-        return;
+  router.post(
+    '/projects/:id/seo/viral',
+    requireAuth,
+    requireQuota({ aiCredits: 2 }),
+    async (req, res) => {
+      try {
+        const proj = getProject(String(req.params.id));
+        if (!proj) {
+          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+          return;
+        }
+        const viralSeo = await generateViralSeoForProject(proj);
+        const saved = upsertProject({ ...proj, seo: viralSeo });
+        res.json({ ok: true, ...enrichProject(saved) });
+      } catch (err) {
+        res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
       }
-      const viralSeo = await generateViralSeoForProject(proj);
-      const saved = upsertProject({ ...proj, seo: viralSeo });
-      res.json({ ok: true, ...enrichProject(saved) });
-    } catch (err) {
-      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
+    },
+  );
 
-  router.post('/script/humanize', async (req, res) => {
-    try {
-      const text = (req.body?.text as string | undefined)?.trim();
-      const tone = (req.body?.tone as ToneType) || 'friendly';
-      const lang = (req.body?.outputLanguage as OutputLanguage) || 'vi-VN';
-      if (!text) {
-        res.status(400).json({ ok: false, message: 'Thiếu nội dung cần làm mượt.' });
-        return;
+  router.post(
+    '/script/humanize',
+    requireAuth,
+    requireQuota({ aiCredits: 1 }),
+    async (req, res) => {
+      try {
+        const text = (req.body?.text as string | undefined)?.trim();
+        const tone = (req.body?.tone as ToneType) || 'friendly';
+        const lang = (req.body?.outputLanguage as OutputLanguage) || 'vi-VN';
+        if (!text) {
+          res.status(400).json({ ok: false, message: 'Thiếu nội dung cần làm mượt.' });
+          return;
+        }
+        const out = await humanizeNarrationLine(text, tone, lang);
+        res.json({ ok: true, text: out });
+      } catch (err) {
+        res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
       }
-      const out = await humanizeNarrationLine(text, tone, lang);
-      res.json({ ok: true, text: out });
-    } catch (err) {
-      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
+    },
+  );
 
   // Voices & TTS
   router.get('/voices', (_req, res) => {
     res.json({ ok: true, voices: VOICE_CATALOG, languages: LANGUAGE_META });
   });
 
-  router.post('/voices/preview', async (req, res) => {
+  router.get('/voices/previews/manifest', (req, res) => {
+    const lang = (req.query.lang as OutputLanguage) || 'vi-VN';
+    res.json({
+      ok: true,
+      previews: getCachedVoicePreviewManifest(lang),
+    });
+  });
+
+  router.post('/voices/preview', requireAuth, async (req, res) => {
     try {
-      const result = await generateVoicePreviewSample(req.body || {});
+      const payload = req.body || {};
+      const cachedHit = getCachedVoicePreview(payload);
+      if (cachedHit) {
+        res.json({ ok: true, ...cachedHit });
+        return;
+      }
+      const user = (await getRequestAuthUser(req))!;
+      const check = await consumeUserQuota(user, { ttsPreviews: 1 });
+      if (!check.ok) {
+        res.status(429).json({
+          ok: false,
+          code: 'QUOTA_EXCEEDED',
+          message: check.message,
+          quota: check.quota,
+        });
+        return;
+      }
+      res.setHeader('X-Lumina-Quota-Updated', '1');
+      const result = await generateVoicePreviewSample(payload);
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  router.post('/projects/:id/tts/generate', async (req, res) => {
-    try {
-      const existing = getProject(req.params.id);
-      if (!existing) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-        return;
+  router.post(
+    '/projects/:id/tts/generate',
+    requireAuth,
+    requireQuota({ aiCredits: 2 }),
+    async (req, res) => {
+      try {
+        const existing = getProject(String(req.params.id));
+        if (!existing) {
+          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+          return;
+        }
+        const patched = upsertProject({
+          ...existing,
+          outputLanguage: (req.body?.outputLanguage as OutputLanguage) || existing.outputLanguage,
+          voiceConfig: { ...existing.voiceConfig, ...(req.body?.voiceConfig || {}) },
+          proAudio: { ...existing.proAudio, ...(req.body?.proAudio || {}) },
+        });
+
+        const ttsOut = await generateProjectVoiceover(patched);
+        const saved = upsertProject({
+          ...patched,
+          scenes: ttsOut.scenes,
+          fullVoiceoverPath: ttsOut.fullVoiceoverPath,
+          fullVoiceoverUrl: ttsOut.fullVoiceoverUrl,
+          fullVoiceoverDuration: ttsOut.fullVoiceoverDuration,
+        });
+
+        res.json({
+          ok: true,
+          engineUsed: ttsOut.engineUsed,
+          fallbackNotice: ttsOut.fallbackNotice,
+          ...enrichProject(saved),
+        });
+      } catch (err) {
+        res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
       }
-      const patched = upsertProject({
-        ...existing,
-        outputLanguage: (req.body?.outputLanguage as OutputLanguage) || existing.outputLanguage,
-        voiceConfig: { ...existing.voiceConfig, ...(req.body?.voiceConfig || {}) },
-        proAudio: { ...existing.proAudio, ...(req.body?.proAudio || {}) },
-      });
-
-      const ttsOut = await generateProjectVoiceover(patched);
-      const saved = upsertProject({
-        ...patched,
-        scenes: ttsOut.scenes,
-        fullVoiceoverPath: ttsOut.fullVoiceoverPath,
-        fullVoiceoverUrl: ttsOut.fullVoiceoverUrl,
-        fullVoiceoverDuration: ttsOut.fullVoiceoverDuration,
-      });
-
-      res.json({
-        ok: true,
-        engineUsed: ttsOut.engineUsed,
-        fallbackNotice: ttsOut.fallbackNotice,
-        ...enrichProject(saved),
-      });
-    } catch (err) {
-      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
+    },
+  );
 
   // BGM
   router.get('/bgm/presets', async (_req, res) => {
@@ -754,9 +858,9 @@ export function createApiRouter() {
     res.json({ ok: true, presets });
   });
 
-  router.post('/projects/:id/bgm/select', async (req, res) => {
+  router.post('/projects/:id/bgm/select', requireAuth, async (req, res) => {
     try {
-      const proj = getProject(req.params.id);
+      const proj = getProject(String(req.params.id));
       if (!proj) {
         res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
         return;
@@ -805,32 +909,37 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/projects/:id/bgm/lyria', async (req, res) => {
-    try {
-      const proj = getProject(req.params.id);
-      if (!proj) {
-        res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-        return;
+  router.post(
+    '/projects/:id/bgm/lyria',
+    requireAuth,
+    requireQuota({ aiCredits: 3 }),
+    async (req, res) => {
+      try {
+        const proj = getProject(String(req.params.id));
+        if (!proj) {
+          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+          return;
+        }
+        const track = await generateLyriaBgm(getProjectDir(proj.id), req.body?.prompt);
+        const saved = upsertProject({
+          ...proj,
+          mixConfig: {
+            ...proj.mixConfig,
+            bgmPreset: 'lyria-ai',
+            bgmLabel: track.label,
+            bgmPath: track.filePath,
+            bgmUrl: `${track.url}?t=${Date.now()}`,
+            bgmIsRoyaltyFree: true,
+          },
+        });
+        res.json({ ok: true, ...enrichProject(saved) });
+      } catch (err) {
+        res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
       }
-      const track = await generateLyriaBgm(getProjectDir(proj.id), req.body?.prompt);
-      const saved = upsertProject({
-        ...proj,
-        mixConfig: {
-          ...proj.mixConfig,
-          bgmPreset: 'lyria-ai',
-          bgmLabel: track.label,
-          bgmPath: track.filePath,
-          bgmUrl: `${track.url}?t=${Date.now()}`,
-          bgmIsRoyaltyFree: true,
-        },
-      });
-      res.json({ ok: true, ...enrichProject(saved) });
-    } catch (err) {
-      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
+    },
+  );
 
-  router.post('/projects/:id/bgm/upload', upload.single('audio'), async (req, res) => {
+  router.post('/projects/:id/bgm/upload', requireAuth, upload.single('audio'), async (req, res) => {
     try {
       const proj = getProject(String(req.params.id));
       if (!proj || !req.file) {
@@ -858,8 +967,8 @@ export function createApiRouter() {
   });
 
   // YPP Compliance
-  router.get('/projects/:id/compliance', (req, res) => {
-    const proj = getProject(req.params.id);
+  router.get('/projects/:id/compliance', requireAuth, (req, res) => {
+    const proj = getProject(String(req.params.id));
     if (!proj) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
       return;
@@ -867,8 +976,8 @@ export function createApiRouter() {
     res.json({ ok: true, compliance: evaluateCompliance(proj) });
   });
 
-  router.post('/projects/:id/compliance/autofix', (req, res) => {
-    const proj = getProject(req.params.id);
+  router.post('/projects/:id/compliance/autofix', requireAuth, (req, res) => {
+    const proj = getProject(String(req.params.id));
     if (!proj) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
       return;
@@ -877,58 +986,69 @@ export function createApiRouter() {
     res.json({ ok: true, ...enrichProject(fixed) });
   });
 
-  router.post('/projects/:id/ai-optimize', async (req, res) => {
-    try {
-      const proj = getProject(req.params.id);
+  router.post(
+    '/projects/:id/ai-optimize',
+    requireAuth,
+    requireQuota({ aiCredits: 2 }),
+    async (req, res) => {
+      try {
+        const proj = getProject(String(req.params.id));
+        if (!proj) {
+          res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
+          return;
+        }
+        const result = await optimizeProjectWithAi(proj);
+        const saved = upsertProject(result.project);
+        res.json({ ok: true, ...enrichProject(saved), report: result.report });
+      } catch (err) {
+        res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  // Render
+  router.post(
+    '/projects/:id/render',
+    requireAuth,
+    requireQuota({ renders: 1 }),
+    async (req, res) => {
+      const proj = getProject(String(req.params.id));
       if (!proj) {
         res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
         return;
       }
-      const result = await optimizeProjectWithAi(proj);
-      const saved = upsertProject(result.project);
-      res.json({ ok: true, ...enrichProject(saved), report: result.report });
-    } catch (err) {
-      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  // Render
-  router.post('/projects/:id/render', async (req, res) => {
-    const proj = getProject(req.params.id);
-    if (!proj) {
-      res.status(404).json({ ok: false, message: 'Không tìm thấy dự án.' });
-      return;
-    }
-    if (!proj.fullVoiceoverPath || !fs.existsSync(proj.fullVoiceoverPath)) {
-      res.status(400).json({
-        ok: false,
-        message: 'Chưa tạo file giọng đọc. Hãy tạo giọng đọc ở Bước 3 trước.',
-      });
-      return;
-    }
-
-    renderFinalVideo(proj)
-      .then((out) => {
-        const latest = getProject(proj.id) || proj;
-        upsertProject({
-          ...latest,
-          finalRenderPath: out.finalRenderPath,
-          finalRenderUrl: out.finalRenderUrl,
-          srtPath: out.srtPath,
-          srtUrl: out.srtUrl,
-          lastRenderedAt: new Date().toISOString(),
+      if (!proj.fullVoiceoverPath || !fs.existsSync(proj.fullVoiceoverPath)) {
+        res.status(400).json({
+          ok: false,
+          message: 'Chưa tạo file giọng đọc. Hãy tạo giọng đọc ở Bước 3 trước.',
         });
-      })
-      .catch((err) => {
-        console.error('[Render Error]', err);
-      });
+        return;
+      }
 
-    res.json({ ok: true, started: true, status: getRenderStatus(proj.id) });
-  });
+      renderFinalVideo(proj)
+        .then((out) => {
+          const latest = getProject(proj.id) || proj;
+          upsertProject({
+            ...latest,
+            finalRenderPath: out.finalRenderPath,
+            finalRenderUrl: out.finalRenderUrl,
+            srtPath: out.srtPath,
+            srtUrl: out.srtUrl,
+            lastRenderedAt: new Date().toISOString(),
+          });
+        })
+        .catch((err) => {
+          console.error('[Render Error]', err);
+        });
 
-  router.get('/projects/:id/render/status', (req, res) => {
-    const status = getRenderStatus(req.params.id);
-    const proj = getProject(req.params.id);
+      res.json({ ok: true, started: true, status: getRenderStatus(proj.id) });
+    },
+  );
+
+  router.get('/projects/:id/render/status', requireAuth, (req, res) => {
+    const id = String(req.params.id);
+    const status = getRenderStatus(id);
+    const proj = getProject(id);
     res.json({
       ok: true,
       renderStatus: status,
@@ -937,7 +1057,7 @@ export function createApiRouter() {
   });
 
   // OAuth YouTube & TikTok
-  router.get('/auth/youtube/url', async (_req, res) => {
+  router.get('/auth/youtube/url', requireAuth, async (_req, res) => {
     try {
       res.json({ ok: true, url: await getYoutubeAuthUrl() });
     } catch (err) {
@@ -966,12 +1086,12 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/auth/youtube/disconnect', (_req, res) => {
+  router.post('/auth/youtube/disconnect', requireAuth, (_req, res) => {
     disconnectYoutube();
     res.json({ ok: true, settings: getPublicSettings() });
   });
 
-  router.get('/auth/tiktok/url', (_req, res) => {
+  router.get('/auth/tiktok/url', requireAuth, (_req, res) => {
     try {
       res.json({ ok: true, url: getTiktokAuthUrl() });
     } catch (err) {
@@ -1001,17 +1121,17 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/auth/tiktok/disconnect', (_req, res) => {
+  router.post('/auth/tiktok/disconnect', requireAuth, (_req, res) => {
     disconnectTiktok();
     res.json({ ok: true, settings: getPublicSettings() });
   });
 
   // Publish & Scheduler
-  router.get('/publish/jobs', (_req, res) => {
+  router.get('/publish/jobs', requireAuth, (_req, res) => {
     res.json({ ok: true, jobs: listPublishJobs() });
   });
 
-  router.post('/projects/:id/publish', async (req, res) => {
+  router.post('/projects/:id/publish', requireAuth, async (req, res) => {
     try {
       const platform = req.body?.platform === 'tiktok' ? 'tiktok' : 'youtube';
       const mode = req.body?.mode === 'schedule' ? 'schedule' : 'now';
@@ -1027,7 +1147,7 @@ export function createApiRouter() {
       }
 
       const job = await createAndMaybeRunPublishJob({
-        projectId: req.params.id,
+        projectId: String(req.params.id),
         platform,
         mode,
         scheduledAt,
@@ -1041,7 +1161,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/publish/jobs/:jobId/retry', async (req, res) => {
+  router.post('/publish/jobs/:jobId/retry', requireAuth, async (req, res) => {
     const existing = listPublishJobs().find((j) => j.id === req.params.jobId);
     if (!existing) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ.' });
@@ -1051,7 +1171,7 @@ export function createApiRouter() {
     res.json({ ok: updated.status !== 'failed', job: updated });
   });
 
-  router.post('/publish/jobs/:jobId/cancel', (req, res) => {
+  router.post('/publish/jobs/:jobId/cancel', requireAuth, (req, res) => {
     const existing = listPublishJobs().find((j) => j.id === req.params.jobId);
     if (!existing) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy tác vụ.' });

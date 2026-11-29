@@ -323,7 +323,7 @@ async function synthesizeWithGemini(
   const settings = getSettings();
   const apiKey = settings.geminiApiKey?.trim();
   if (!apiKey) {
-    throw new Error('Chưa nhập Gemini API Key để dùng Gemini 3.8 Flash TTS.');
+    throw new Error('Chưa kích hoạt AI Lumina Voice trên hệ thống.');
   }
 
   const client = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
@@ -331,34 +331,52 @@ async function synthesizeWithGemini(
   const langMeta = LANGUAGE_META[lang] || LANGUAGE_META['vi-VN'];
   const fullStyle = `${baseStylePrompt || `Speak in natural, warm, conversational ${langMeta.nativeName} like a human YouTube creator. Relaxed authentic cadence, never robotic.`} Language: ${langMeta.nativeName} (${lang}). Mood: ${emotionStyle}.`;
 
-  const interaction = await client.interactions.create({
-    model: 'gemini-3.8-flash-tts',
-    input: [
-      {
-        type: 'user_input',
-        content: [
+  let interaction: { output_audio?: { data?: string } } | null = null;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      interaction = (await client.interactions.create({
+        model: 'gemini-3.8-flash-tts',
+        input: [
           {
-            type: 'text',
-            text: scene.narration,
-            annotations: [
+            type: 'user_input',
+            content: [
               {
-                type: 'speech_metadata',
-                style: fullStyle,
+                type: 'text',
+                text: scene.narration,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style: fullStyle,
+                  },
+                ],
               },
             ],
           },
         ],
-      },
-    ],
-    response_format: { type: 'audio' },
-    generation_config: {
-      speech_config: [{ voice: voiceId || 'Sulafat', language: lang }],
-    },
-  });
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [{ voice: voiceId || 'Sulafat', language: lang }],
+        },
+      })) as { output_audio?: { data?: string } };
+      break;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt < 3 && /unusable|fetch failed|ECONNRESET|timeout|503|429/i.test(msg)) {
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!interaction) {
+    throw lastErr instanceof Error ? lastErr : new Error('AI Lumina Voice lỗi kết nối.');
+  }
 
   const base64Audio = interaction.output_audio?.data;
   if (!base64Audio) {
-    throw new Error('Gemini 3.8 Flash TTS không trả về dữ liệu audio.');
+    throw new Error('AI Lumina Voice không trả về dữ liệu audio.');
   }
 
   const rawPath = path.join(ttsDir, `scene_${index}_raw.wav`);
@@ -429,31 +447,34 @@ async function synthesizeAllWithEdge(
   lang: OutputLanguage,
   rate: string,
   pitch: string,
+  fast = false,
 ): Promise<Array<{ rawPath: string; words: SceneItem['words'] }>> {
   const scenesJsonPath = path.join(ttsDir, 'edge_input.json');
   fs.writeFileSync(scenesJsonPath, JSON.stringify(scenes, null, 2), 'utf8');
 
   const resolvedVoice = resolveEdgeVoiceForLanguage(voiceId, lang);
   const scriptPath = path.join(ROOT_DIR, 'python', 'tts_edge.py');
-  const res = await execProcess(
-    'python',
-    [
-      scriptPath,
-      '--input-json',
-      scenesJsonPath,
-      '--out-dir',
-      ttsDir,
-      '--voice',
-      resolvedVoice,
-      '--lang',
-      lang,
-      '--rate',
-      rate || '+0%',
-      '--pitch',
-      pitch || '+0Hz',
-    ],
-    { env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } },
-  );
+  const args = [
+    scriptPath,
+    '--input-json',
+    scenesJsonPath,
+    '--out-dir',
+    ttsDir,
+    '--voice',
+    resolvedVoice,
+    '--lang',
+    lang,
+    '--rate',
+    rate || '+0%',
+    '--pitch',
+    pitch || '+0Hz',
+  ];
+  if (fast) {
+    args.push('--fast');
+  }
+  const res = await execProcess('python', args, {
+    env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+  });
 
   const lines = res.stdout
     .split(/\r?\n/)
@@ -497,7 +518,7 @@ export async function generateProjectVoiceover(project: Project): Promise<{
 
   if (engineUsed === 'gemini' && !settings.geminiApiKey?.trim()) {
     engineUsed = 'edge';
-    fallbackNotice = `Chưa có Gemini API Key nên hệ thống dùng giọng Neural miễn phí (${LANGUAGE_META[lang]?.nativeName || lang}) + Broadcast Mastering.`;
+    fallbackNotice = `Đang sử dụng giọng Neural tự nhiên (${LANGUAGE_META[lang]?.nativeName || lang}) + Mastering âm thanh chuẩn.`;
   } else if (engineUsed === 'elevenlabs' && !settings.elevenLabsApiKey?.trim()) {
     engineUsed = 'edge';
     fallbackNotice = `Chưa có ElevenLabs API Key nên hệ thống dùng giọng Neural miễn phí (${LANGUAGE_META[lang]?.nativeName || lang}).`;
@@ -617,20 +638,20 @@ export async function generateProjectVoiceover(project: Project): Promise<{
 }
 
 const PREVIEW_SAMPLE_TEXTS: Record<OutputLanguage, string> = {
-  'vi-VN': 'Xin chào! Đây là giọng đọc thử nghiệm từ Lumina Studio, rõ nét và ấm áp cho video review của bạn.',
-  'en-US': 'Hey everyone! Welcome back to Lumina Studio — crystal-clear storytelling ready for your next viral review.',
-  'en-GB': 'Hello there! Welcome to Lumina Studio — balanced, engaging British narration built for modern reviews.',
-  'zh-CN': '大家好！欢迎来到 Lumina Studio，清晰自然的配音让你的测评视频更具吸引力。',
-  'ja-JP': 'こんにちは！Lumina Studio の自然なナレーション音声をプレビューしています。',
-  'ko-KR': '안녕하세요! 루미나 스튜디오의 선명하고 자연스러운 리뷰 보이스 샘플입니다.',
-  'th-TH': 'สวัสดีครับ นี่คือตัวอย่างเสียงพากย์จาก Lumina Studio ที่คมชัดและเป็นธรรมชาติ',
-  'id-ID': 'Halo semuanya! Ini adalah pratinjau suara alami dari Lumina Studio untuk video ulasan Anda.',
-  'es-ES': '¡Hola a todos! Esta es una vista previa de voz natural de Lumina Studio para tus reseñas.',
-  'fr-FR': 'Bonjour à tous ! Voici un aperçu vocal naturel et chaleureux conçu dans Lumina Studio.',
-  'de-DE': 'Hallo zusammen! Dies ist eine klare, natürliche Stimmvorschau aus dem Lumina Studio.',
+  'vi-VN': 'Xin chào! Đây là giọng đọc review tự nhiên từ Lumina Studio.',
+  'en-US': 'Hey everyone! This is your natural review voice from Lumina Studio.',
+  'en-GB': 'Hello there! Welcome to your natural British review voice in Lumina Studio.',
+  'zh-CN': '大家好！欢迎收听 Lumina Studio 自然流畅的视频测评配音。',
+  'ja-JP': 'こんにちは！Lumina Studio の自然なレビュー音声サンプルです。',
+  'ko-KR': '안녕하세요! 루미나 스튜디오의 자연스러운 리뷰 보이스입니다.',
+  'th-TH': 'สวัสดีครับ นี่คือตัวอย่างเสียงพากย์รีวิวจาก Lumina Studio',
+  'id-ID': 'Halo semuanya! Ini pratinjau suara review alami dari Lumina Studio.',
+  'es-ES': '¡Hola! Esta es una vista previa de voz natural de Lumina Studio.',
+  'fr-FR': 'Bonjour ! Voici un aperçu vocal naturel conçu dans Lumina Studio.',
+  'de-DE': 'Hallo zusammen! Das ist eine natürliche Stimmvorschau von Lumina Studio.',
 };
 
-export async function generateVoicePreviewSample(opts: {
+export interface VoicePreviewOptions {
   engine?: TtsEngine;
   voiceId?: string;
   outputLanguage?: OutputLanguage;
@@ -638,14 +659,29 @@ export async function generateVoicePreviewSample(opts: {
   pitch?: string;
   stylePrompt?: string;
   customText?: string;
-}): Promise<{
+}
+
+export interface VoicePreviewResult {
   audioUrl: string;
   engineUsed: TtsEngine;
   voiceUsed: string;
   cached: boolean;
   notice?: string;
-}> {
-  fs.mkdirSync(VOICE_PREVIEWS_DIR, { recursive: true });
+}
+
+const inflightPreviews = new Map<string, Promise<VoicePreviewResult>>();
+
+function resolveVoicePreviewRequest(opts: VoicePreviewOptions): {
+  lang: OutputLanguage;
+  engineUsed: TtsEngine;
+  voiceUsed: string;
+  rate: string;
+  pitch: string;
+  stylePrompt: string;
+  sampleText: string;
+  hash: string;
+  notice?: string;
+} {
   const settings = getSettings();
   const lang: OutputLanguage =
     opts.outputLanguage && LANGUAGE_META[opts.outputLanguage] ? opts.outputLanguage : 'vi-VN';
@@ -666,7 +702,7 @@ export async function generateVoicePreviewSample(opts: {
     );
     engineUsed = 'edge';
     voiceUsed = matchingEdge?.id || resolveEdgeVoiceForLanguage('', lang);
-    notice = 'Chưa có Gemini Key nên phát giọng Neural mẫu tương đương (cùng giới tính & ngôn ngữ).';
+    notice = 'Đang phát giọng Neural tương đương (cùng giới tính & ngôn ngữ).';
   } else if (engineUsed === 'elevenlabs' && !settings.elevenLabsApiKey?.trim()) {
     const reqMeta = VOICE_CATALOG.find((v) => v.id === requestedVoice);
     const matchingEdge = VOICE_CATALOG.find(
@@ -677,13 +713,14 @@ export async function generateVoicePreviewSample(opts: {
     );
     engineUsed = 'edge';
     voiceUsed = matchingEdge?.id || resolveEdgeVoiceForLanguage('', lang);
-    notice = 'Chưa có ElevenLabs Key nên phát giọng Neural mẫu tương đương.';
+    notice = 'Chưa cấu hình ElevenLabs nên phát giọng Neural mẫu tương đương.';
   } else if (engineUsed === 'edge') {
     voiceUsed = resolveEdgeVoiceForLanguage(requestedVoice, lang);
   }
 
   const rate = opts.rate || '+0%';
   const pitch = opts.pitch || '+0Hz';
+  const stylePrompt = opts.stylePrompt || '';
   const sampleText =
     (opts.customText || '').trim().slice(0, 220) ||
     PREVIEW_SAMPLE_TEXTS[lang] ||
@@ -698,68 +735,192 @@ export async function generateVoicePreviewSample(opts: {
         lang,
         rate,
         pitch,
-        style: opts.stylePrompt || '',
+        style: stylePrompt,
         sampleText,
       }),
     )
     .digest('hex')
     .slice(0, 16);
 
-  const outPath = path.join(VOICE_PREVIEWS_DIR, `preview_${hash}.wav`);
-  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
-    return {
-      audioUrl: `${toMediaUrl(outPath)}?t=${Math.floor(fs.statSync(outPath).mtimeMs)}`,
-      engineUsed,
-      voiceUsed,
-      cached: true,
-      notice,
-    };
-  }
+  return { lang, engineUsed, voiceUsed, rate, pitch, stylePrompt, sampleText, hash, notice };
+}
 
-  const tmpDir = path.join(VOICE_PREVIEWS_DIR, `tmp_${hash}_${Date.now()}`);
-  fs.mkdirSync(tmpDir, { recursive: true });
-  try {
-    const dummyScene: SceneItem = {
-      id: `preview-${hash}`,
-      order: 0,
-      clipStart: 0,
-      clipEnd: 5,
-      narration: sampleText,
-      emotion: 'warm',
-      overlayHeadline: 'Preview',
-      editorialAngle: 'Preview',
-    };
-
-    let rawPath: string;
-    if (engineUsed === 'gemini') {
-      rawPath = await synthesizeWithGemini(
-        dummyScene,
-        0,
-        tmpDir,
-        voiceUsed,
-        opts.stylePrompt || '',
-        lang,
-      );
-    } else if (engineUsed === 'elevenlabs') {
-      rawPath = await synthesizeWithElevenLabs(dummyScene, 0, tmpDir, voiceUsed);
-    } else {
-      const edgeOut = await synthesizeAllWithEdge([dummyScene], tmpDir, voiceUsed, lang, rate, pitch);
-      rawPath = edgeOut[0].rawPath;
-    }
-
-    await applyVocalMastering(rawPath, outPath, true, DEFAULT_PRO_AUDIO);
-    return {
-      audioUrl: `${toMediaUrl(outPath)}?t=${Date.now()}`,
-      engineUsed,
-      voiceUsed,
-      cached: false,
-      notice,
-    };
-  } finally {
+function findCachedPreviewFile(hash: string): { path: string; mtimeMs: number } | null {
+  for (const ext of ['mp3', 'wav']) {
+    const candidate = path.join(VOICE_PREVIEWS_DIR, `preview_${hash}.${ext}`);
     try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      const st = fs.statSync(candidate);
+      if (st.size > 1000) {
+        return { path: candidate, mtimeMs: st.mtimeMs };
+      }
     } catch {
-      // ignore temp cleanup
+      // ignore missing file
     }
   }
+  return null;
+}
+
+export function getCachedVoicePreview(opts: VoicePreviewOptions): VoicePreviewResult | null {
+  const resolved = resolveVoicePreviewRequest(opts);
+  const hit = findCachedPreviewFile(resolved.hash);
+  if (!hit) return null;
+  return {
+    audioUrl: `${toMediaUrl(hit.path)}?t=${Math.floor(hit.mtimeMs)}`,
+    engineUsed: resolved.engineUsed,
+    voiceUsed: resolved.voiceUsed,
+    cached: true,
+    notice: resolved.notice,
+  };
+}
+
+export function getCachedVoicePreviewManifest(
+  outputLanguage: OutputLanguage = 'vi-VN',
+): Record<string, string> {
+  const lang: OutputLanguage = LANGUAGE_META[outputLanguage] ? outputLanguage : 'vi-VN';
+  const manifest: Record<string, string> = {};
+  for (const v of VOICE_CATALOG) {
+    if (!v.languages.includes('ALL' as never) && !v.languages.includes(lang as never)) {
+      continue;
+    }
+    const cached = getCachedVoicePreview({
+      engine: v.engine,
+      voiceId: v.id,
+      outputLanguage: lang,
+    });
+    if (cached && cached.engineUsed === v.engine) {
+      manifest[`${v.engine}:${v.id}:${lang}`] = cached.audioUrl;
+    }
+  }
+  return manifest;
+}
+
+export async function generateVoicePreviewSample(
+  opts: VoicePreviewOptions,
+): Promise<VoicePreviewResult> {
+  fs.mkdirSync(VOICE_PREVIEWS_DIR, { recursive: true });
+  const resolved = resolveVoicePreviewRequest(opts);
+  const hit = findCachedPreviewFile(resolved.hash);
+  if (hit) {
+    return {
+      audioUrl: `${toMediaUrl(hit.path)}?t=${Math.floor(hit.mtimeMs)}`,
+      engineUsed: resolved.engineUsed,
+      voiceUsed: resolved.voiceUsed,
+      cached: true,
+      notice: resolved.notice,
+    };
+  }
+
+  const inflight = inflightPreviews.get(resolved.hash);
+  if (inflight) {
+    return inflight;
+  }
+
+  const task = (async (): Promise<VoicePreviewResult> => {
+    const tmpDir = path.join(VOICE_PREVIEWS_DIR, `tmp_${resolved.hash}_${Date.now()}`);
+    fs.mkdirSync(tmpDir, { recursive: true });
+    try {
+      const dummyScene: SceneItem = {
+        id: `preview-${resolved.hash}`,
+        order: 0,
+        clipStart: 0,
+        clipEnd: 5,
+        narration: resolved.sampleText,
+        emotion: 'warm',
+        overlayHeadline: 'Preview',
+        editorialAngle: 'Preview',
+      };
+
+      let rawPath: string;
+      let outExt: 'mp3' | 'wav' = 'mp3';
+      if (resolved.engineUsed === 'gemini') {
+        rawPath = await synthesizeWithGemini(
+          dummyScene,
+          0,
+          tmpDir,
+          resolved.voiceUsed,
+          resolved.stylePrompt,
+          resolved.lang,
+        );
+        outExt = 'wav';
+      } else if (resolved.engineUsed === 'elevenlabs') {
+        rawPath = await synthesizeWithElevenLabs(dummyScene, 0, tmpDir, resolved.voiceUsed);
+        outExt = 'mp3';
+      } else {
+        const edgeOut = await synthesizeAllWithEdge(
+          [dummyScene],
+          tmpDir,
+          resolved.voiceUsed,
+          resolved.lang,
+          resolved.rate,
+          resolved.pitch,
+          true,
+        );
+        rawPath = edgeOut[0].rawPath;
+        outExt = rawPath.toLowerCase().endsWith('.wav') ? 'wav' : 'mp3';
+      }
+
+      // Copy directly without spawning FFmpeg so voice previews play with minimal latency
+      const outPath = path.join(VOICE_PREVIEWS_DIR, `preview_${resolved.hash}.${outExt}`);
+      fs.copyFileSync(rawPath, outPath);
+      return {
+        audioUrl: `${toMediaUrl(outPath)}?t=${Date.now()}`,
+        engineUsed: resolved.engineUsed,
+        voiceUsed: resolved.voiceUsed,
+        cached: false,
+        notice: resolved.notice,
+      };
+    } finally {
+      inflightPreviews.delete(resolved.hash);
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup
+      }
+    }
+  })();
+
+  inflightPreviews.set(resolved.hash, task);
+  return task;
+}
+
+export async function prewarmDefaultVoicePreviews(): Promise<void> {
+  const settings = getSettings();
+  const tasks: VoicePreviewOptions[] = [
+    { engine: 'edge', voiceId: 'vi-VN-HoaiMyNeural', outputLanguage: 'vi-VN' },
+    { engine: 'edge', voiceId: 'vi-VN-NamMinhNeural', outputLanguage: 'vi-VN' },
+    { engine: 'edge', voiceId: 'en-US-AriaNeural', outputLanguage: 'en-US' },
+    { engine: 'edge', voiceId: 'en-US-GuyNeural', outputLanguage: 'en-US' },
+  ];
+
+  if (settings.geminiApiKey?.trim()) {
+    for (const v of VOICE_CATALOG.filter((item) => item.engine === 'gemini')) {
+      tasks.push({ engine: 'gemini', voiceId: v.id, outputLanguage: 'vi-VN' });
+    }
+  }
+
+  let warmed = 0;
+  let skipped = 0;
+  const queue = [...tasks];
+  async function worker() {
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (!next) break;
+      try {
+        if (getCachedVoicePreview(next)) {
+          skipped += 1;
+          continue;
+        }
+        await generateVoicePreviewSample(next);
+        warmed += 1;
+      } catch (err) {
+        console.warn(
+          `[TTS Prewarm] Skipped ${next.engine}:${next.voiceId} (${next.outputLanguage}):`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+  }
+
+  await Promise.all([worker(), worker()]);
+  console.log(`[TTS Prewarm] Ready: warmed=${warmed}, cached=${skipped}`);
 }

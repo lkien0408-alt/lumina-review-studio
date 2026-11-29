@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { X, ExternalLink, Download, Zap, Loader2, Film } from 'lucide-react';
 import { formatSec, formatViews } from '../lib/api';
 import { useStudio } from '../context/StudioContext';
+import { ModalShell } from './ModalShell';
 
 function getEmbedSrc(url: string): { type: 'iframe' | 'video' | 'external'; src: string } {
   const u = (url || '').trim();
@@ -39,28 +39,13 @@ export function VideoPreviewModal() {
   const { previewModal, setPreviewModal } = useStudio();
   const [actionBusy, setActionBusy] = useState<'import' | 'express' | null>(null);
 
-  if (!previewModal) return null;
-
-  const media = getEmbedSrc(previewModal.url);
+  const media = previewModal ? getEmbedSrc(previewModal.url) : null;
 
   return (
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/65 backdrop-blur-md"
-        onClick={() => setPreviewModal(null)}
-      >
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 10 }}
-          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-          className="apple-card w-full max-w-3xl overflow-hidden shadow-[var(--shadow-float)]"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[var(--border-hairline)]">
+    <ModalShell open={Boolean(previewModal)} onClose={() => setPreviewModal(null)}>
+      {previewModal && media && (
+        <>
+          <div className="shrink-0 flex items-start justify-between gap-3 px-5 py-4 border-b border-[var(--border-hairline)]">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 mb-1">
                 <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)]">
@@ -91,7 +76,7 @@ export function VideoPreviewModal() {
             </button>
           </div>
 
-          <div className="bg-black aspect-video w-full flex items-center justify-center">
+          <div className="flex-1 min-h-0 bg-black w-full flex items-center justify-center overflow-hidden">
             {media.type === 'video' ? (
               <video
                 key={media.src}
@@ -114,7 +99,7 @@ export function VideoPreviewModal() {
                 <Film className="w-10 h-10 mx-auto opacity-60" />
                 <p className="text-xs max-w-md mx-auto">
                   Nền tảng này không cho nhúng trình phát trực tiếp. Bạn có thể bấm nút bên dưới để
-                  Server tải video nguồn và phát trực tiếp trong Studio.
+                  hệ thống tải video nguồn và phát trực tiếp trong Studio.
                 </p>
                 <a
                   href={previewModal.url}
@@ -129,7 +114,7 @@ export function VideoPreviewModal() {
             )}
           </div>
 
-          <div className="px-5 py-4 bg-[var(--bg-surface-muted)] border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+          <div className="shrink-0 px-5 py-4 bg-[var(--bg-surface-muted)] border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
             <a
               href={previewModal.url}
               target="_blank"
@@ -190,8 +175,8 @@ export function VideoPreviewModal() {
               )}
             </div>
           </div>
-        </motion.div>
-      </motion.div>
-    </AnimatePresence>
+        </>
+      )}
+    </ModalShell>
   );
 }

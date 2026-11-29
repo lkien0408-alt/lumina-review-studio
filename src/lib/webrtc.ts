@@ -1,20 +1,114 @@
-export const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
+  {
+    urls: [
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun.cloudflare.com:3478',
+    ],
+  },
+  {
+    urls: 'turn:standard.relay.metered.ca:80',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:standard.relay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:standard.relay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turns:standard.relay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+];
+
+let cachedIceServers: RTCIceServer[] | null = null;
+let cachedIceExpiresAtMs = 0;
+let iceFetchPromise: Promise<RTCIceServer[]> | null = null;
+
+export async function loadIceServers(): Promise<RTCIceServer[]> {
+  if (cachedIceServers && Date.now() < cachedIceExpiresAtMs) {
+    return cachedIceServers;
+  }
+  if (!iceFetchPromise) {
+    iceFetchPromise = (async () => {
+      try {
+        const res = await fetch('/api/community/ice-servers', { credentials: 'same-origin' });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            ok?: boolean;
+            expiresAt?: string;
+            iceServers?: RTCIceServer[];
+          };
+          if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+            cachedIceServers = data.iceServers;
+            const parsedExp = data.expiresAt ? Date.parse(data.expiresAt) : NaN;
+            cachedIceExpiresAtMs = Number.isFinite(parsedExp)
+              ? parsedExp - 60_000
+              : Date.now() + 35 * 60 * 1000;
+            return cachedIceServers;
+          }
+        }
+      } catch {
+        // use built-in STUN + OpenRelay fallback
+      } finally {
+        iceFetchPromise = null;
+      }
+      cachedIceServers = FALLBACK_ICE_SERVERS;
+      cachedIceExpiresAtMs = Date.now() + 10 * 60 * 1000;
+      return cachedIceServers;
+    })();
+  }
+  return iceFetchPromise;
+}
+
+export async function applySenderBitrateCap(
+  pc: RTCPeerConnection,
+  mode: 'call' | 'live' | 'room',
+): Promise<void> {
+  // Keeps P2P & Twilio TURN relay traffic crystal clear while reducing relay MB usage ~70%
+  const maxVideoBps = mode === 'live' ? 900_000 : mode === 'call' ? 550_000 : 350_000;
+  try {
+    for (const sender of pc.getSenders()) {
+      if (sender.track?.kind !== 'video') continue;
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate = maxVideoBps;
+      params.encodings[0].maxFramerate = mode === 'live' ? 24 : 20;
+      await sender.setParameters(params).catch(() => {});
+    }
+  } catch {
+    // ignore browser-specific getParameters differences
+  }
+}
 
 export interface PeerHandlers {
+  iceServers?: RTCIceServer[];
   onIceCandidate: (candidate: RTCIceCandidateInit) => void;
   onRemoteStream: (stream: MediaStream) => void;
   onConnectionStateChange?: (state: RTCPeerConnectionState) => void;
+  onIceConnectionStateChange?: (state: RTCIceConnectionState) => void;
 }
 
 export function createPeerConnection(handlers: PeerHandlers): RTCPeerConnection {
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const pc = new RTCPeerConnection({
+    iceServers: handlers.iceServers || cachedIceServers || FALLBACK_ICE_SERVERS,
+    iceCandidatePoolSize: 4,
+  });
   const remoteStream = new MediaStream();
+
+  const emitRemoteSnapshot = () => {
+    // Always emit a fresh MediaStream reference so React detects new video/audio tracks reliably
+    handlers.onRemoteStream(new MediaStream(remoteStream.getTracks()));
+  };
 
   pc.onicecandidate = (ev) => {
     if (ev.candidate) {
@@ -23,20 +117,25 @@ export function createPeerConnection(handlers: PeerHandlers): RTCPeerConnection 
   };
 
   pc.ontrack = (ev) => {
-    if (ev.streams && ev.streams[0]) {
-      for (const track of ev.streams[0].getTracks()) {
-        if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
-          remoteStream.addTrack(track);
-        }
+    const incomingTracks =
+      ev.streams && ev.streams[0] ? ev.streams[0].getTracks() : ev.track ? [ev.track] : [];
+    for (const track of incomingTracks) {
+      if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+        remoteStream.addTrack(track);
       }
-    } else if (ev.track && !remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
-      remoteStream.addTrack(ev.track);
+      track.onunmute = () => {
+        emitRemoteSnapshot();
+      };
     }
-    handlers.onRemoteStream(remoteStream);
+    emitRemoteSnapshot();
   };
 
   pc.onconnectionstatechange = () => {
     handlers.onConnectionStateChange?.(pc.connectionState);
+  };
+
+  pc.oniceconnectionstatechange = () => {
+    handlers.onIceConnectionStateChange?.(pc.iceConnectionState);
   };
 
   return pc;
@@ -78,6 +177,26 @@ export function formatMediaError(err: unknown, contextLabel = 'Micro / Camera'):
   return err instanceof Error ? err.message : `Không thể mở ${contextLabel}.`;
 }
 
+function attachSilentAudioTrack(stream: MediaStream): void {
+  try {
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0001;
+    const dest = ctx.createMediaStreamDestination();
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.start();
+    const [track] = dest.stream.getAudioTracks();
+    if (track) stream.addTrack(track);
+    track?.addEventListener('ended', () => {
+      ctx.close().catch(() => {});
+    });
+  } catch {
+    // ignore WebAudio fallback unavailability
+  }
+}
+
 export async function acquireUserMedia(opts: {
   video: boolean;
   audio: boolean;
@@ -94,7 +213,7 @@ export async function acquireUserMedia(opts: {
         width: { ideal: 1280 },
         height: { ideal: 720 },
         frameRate: { ideal: 24 },
-        ...(opts.videoDeviceId ? { deviceId: { exact: opts.videoDeviceId } } : {}),
+        ...(opts.videoDeviceId ? { deviceId: { ideal: opts.videoDeviceId } } : {}),
       }
     : false;
   const audioConstraint: boolean | MediaTrackConstraints = opts.audio
@@ -102,7 +221,7 @@ export async function acquireUserMedia(opts: {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
-        ...(opts.audioDeviceId ? { deviceId: { exact: opts.audioDeviceId } } : {}),
+        ...(opts.audioDeviceId ? { deviceId: { ideal: opts.audioDeviceId } } : {}),
       }
     : false;
 
@@ -112,8 +231,90 @@ export async function acquireUserMedia(opts: {
       audio: audioConstraint,
     });
   } catch (err) {
+    // Graceful cascade when a desktop only has a Webcam OR only a Mic (never abort permission errors!)
+    const isPermissionErr =
+      err instanceof DOMException &&
+      (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError');
+    if (!isPermissionErr && opts.video && opts.audio) {
+      try {
+        const videoOnly = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraint,
+          audio: false,
+        });
+        attachSilentAudioTrack(videoOnly);
+        return videoOnly;
+      } catch {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: audioConstraint,
+          });
+        } catch {
+          // fall through to formatted error
+        }
+      }
+    }
     throw new Error(formatMediaError(err, opts.video ? 'Camera & Micro' : 'Micro'));
   }
+}
+
+export function createAvatarFallbackStream(
+  displayName: string,
+  emoji: string,
+  color: string,
+): MediaStream {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  const ctx = canvas.getContext('2d');
+  let frame = 0;
+
+  const draw = () => {
+    if (!ctx) return;
+    frame += 1;
+    const g = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    g.addColorStop(0, '#0F172A');
+    g.addColorStop(1, color || '#1E293B');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const pulse = 56 + Math.sin(frame * 0.14) * 5;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath();
+    ctx.arc(320, 155, pulse + 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = color || '#0071E3';
+    ctx.beginPath();
+    ctx.arc(320, 155, 52, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = '46px Apple Color Emoji, Segoe UI Emoji, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(emoji || '🎬', 320, 157);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 20px Inter, system-ui, sans-serif';
+    ctx.fillText(displayName || 'Creator', 320, 250);
+    ctx.fillStyle = 'rgba(255,255,255,0.68)';
+    ctx.font = '500 13px Inter, system-ui, sans-serif';
+    ctx.fillText('Lumina Connect P2P Audio/Avatar', 320, 280);
+  };
+
+  draw();
+  const timer = window.setInterval(draw, 100);
+  const stream = canvas.captureStream(10);
+  attachSilentAudioTrack(stream);
+  const [vt] = stream.getVideoTracks();
+  if (vt) {
+    const origStop = vt.stop.bind(vt);
+    vt.stop = () => {
+      window.clearInterval(timer);
+      origStop();
+    };
+  }
+  return stream;
 }
 
 export async function acquireScreenStream(): Promise<MediaStream> {
@@ -128,7 +329,6 @@ export async function acquireScreenStream(): Promise<MediaStream> {
       audio: true,
     });
   } catch (err) {
-    // Some browsers reject audio:true on screen capture — retry video-only cleanly
     if (err instanceof DOMException && err.name !== 'NotAllowedError' && err.name !== 'AbortError') {
       try {
         return await navigator.mediaDevices.getDisplayMedia({
@@ -156,13 +356,13 @@ export async function acquireScreenWithMic(audioDeviceId?: string): Promise<Medi
   } catch {
     tracks.push(...screenStream.getAudioTracks());
   }
-  return new MediaStream(tracks);
+  const merged = new MediaStream(tracks);
+  if (merged.getAudioTracks().length === 0) {
+    attachSilentAudioTrack(merged);
+  }
+  return merged;
 }
 
-/**
- * Composites Screen Share + Corner Webcam PiP at 24fps on an HTMLCanvasElement
- * so viewers see both your Studio workspace/browser AND your camera simultaneously.
- */
 export function createPipLiveStream(
   screenStream: MediaStream,
   camStream: MediaStream,
@@ -177,12 +377,14 @@ export function createPipLiveStream(
   screenVid.srcObject = screenStream;
   screenVid.muted = true;
   screenVid.playsInline = true;
+  screenVid.dataset.webrtcMedia = 'true';
   screenVid.play().catch(() => {});
 
   const camVid = document.createElement('video');
   camVid.srcObject = camStream;
   camVid.muted = true;
   camVid.playsInline = true;
+  camVid.dataset.webrtcMedia = 'true';
   camVid.play().catch(() => {});
 
   const draw = () => {
@@ -203,7 +405,6 @@ export function createPipLiveStream(
       ctx.drawImage(screenVid, dx, dy, dw, dh);
     }
 
-    // Draw webcam PiP bubble bottom-right
     if (camVid.readyState >= 2 && camVid.videoWidth > 0) {
       const pipW = 264;
       const pipH = 148;
@@ -225,7 +426,6 @@ export function createPipLiveStream(
       ctx.stroke();
     }
 
-    // Top-left Studio PiP Badge
     ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
     ctx.beginPath();
     ctx.roundRect(22, 20, 210, 34, 17);
@@ -337,31 +537,13 @@ export function createDemoLiveStream(
   draw();
   const timer = window.setInterval(draw, 42);
   const stream = canvas.captureStream(24);
-
-  let audioCtx: AudioContext | null = null;
-  try {
-    audioCtx = new AudioContext();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    gain.gain.value = 0.0005;
-    const dest = audioCtx.createMediaStreamDestination();
-    osc.connect(gain);
-    gain.connect(dest);
-    osc.start();
-    const [audioTrack] = dest.stream.getAudioTracks();
-    if (audioTrack) stream.addTrack(audioTrack);
-  } catch {
-    // canvas video track still streams cleanly
-  }
+  attachSilentAudioTrack(stream);
 
   return {
     stream,
     cleanup: () => {
       window.clearInterval(timer);
       stopMediaStream(stream);
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-      }
     },
   };
 }

@@ -286,7 +286,7 @@ export function AutoPilotView() {
                 <Wand2 className="w-3.5 h-3.5" />
                 <span>
                   {lastAutoPilotTune.usedAi
-                    ? 'Gemini 4 đã cân chỉnh Auto-Pilot tối ưu'
+                    ? 'AI Lumina đã cân chỉnh Auto-Pilot tối ưu'
                     : 'Đã tự tối ưu thông số Auto-Pilot'}
                 </span>
               </div>

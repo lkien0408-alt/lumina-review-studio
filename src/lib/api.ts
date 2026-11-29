@@ -16,6 +16,7 @@ import type {
   OutputLanguage,
   Project,
   PublicSettings,
+  PublicStats,
   PublishJob,
   RenderStatus,
   SfxPreset,
@@ -26,11 +27,31 @@ import type {
   VoiceOption,
 } from '../types';
 
+const AUTH_TOKEN_KEY = 'lumina_auth_token_v1';
+
+function getStoredAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit, retriesLeft = 2): Promise<T> {
   const isGet = !init?.method || init.method.toUpperCase() === 'GET';
+  const headers = new Headers(init?.headers || {});
+  const token = getStoredAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
   let res: Response;
   try {
-    res = await fetch(url, init);
+    res = await fetch(url, {
+      ...init,
+      headers,
+      credentials: 'same-origin',
+    });
   } catch (err) {
     if (isGet && retriesLeft > 0) {
       await new Promise((r) => setTimeout(r, 1500));
@@ -49,11 +70,20 @@ async function requestJson<T>(url: string, init?: RequestInit, retriesLeft = 2):
     return requestJson<T>(url, init, retriesLeft - 1);
   }
 
+  if (res.headers.get('X-Lumina-Quota-Updated') === '1' && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lumina:quota-refresh'));
+  }
+
   const rawText = await res.text();
-  let data: (T & { ok?: boolean; message?: string }) | null = null;
+  let data: (T & { ok?: boolean; code?: string; quota?: unknown; message?: string }) | null = null;
   if (rawText) {
     try {
-      data = JSON.parse(rawText) as T & { ok?: boolean; message?: string };
+      data = JSON.parse(rawText) as T & {
+        ok?: boolean;
+        code?: string;
+        quota?: unknown;
+        message?: string;
+      };
     } catch {
       if (!res.ok) {
         throw new Error(
@@ -67,6 +97,14 @@ async function requestJson<T>(url: string, init?: RequestInit, retriesLeft = 2):
   }
 
   if (!res.ok) {
+    if (res.status === 401 && data?.code === 'AUTH_REQUIRED' && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('lumina:auth-required', { detail: { message: data.message } }),
+      );
+    }
+    if (res.status === 429 && data?.quota && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('lumina:quota-updated', { detail: data.quota }));
+    }
     throw new Error(data?.message || `Yêu cầu thất bại (${res.status})`);
   }
   if (!data) {
@@ -77,6 +115,7 @@ async function requestJson<T>(url: string, init?: RequestInit, retriesLeft = 2):
 
 export const api = {
   health: () => requestJson<HealthResponse>('/api/health'),
+  getPublicStats: () => requestJson<PublicStats>('/api/stats/public'),
   getEncoders: () =>
     requestJson<{
       ok: boolean;
@@ -319,6 +358,11 @@ export const api = {
     }),
 
   listVoices: () => requestJson<{ ok: boolean; voices: VoiceOption[] }>('/api/voices'),
+
+  getVoicePreviewManifest: (lang: OutputLanguage = 'vi-VN') =>
+    requestJson<{ ok: boolean; previews: Record<string, string> }>(
+      `/api/voices/previews/manifest?lang=${encodeURIComponent(lang)}`,
+    ),
 
   previewVoice: (body: {
     engine?: TtsEngine;

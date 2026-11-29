@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import {
   Camera,
   Check,
@@ -17,7 +16,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStudio } from '../context/StudioContext';
-import { AnimatedSegmentedControl, SPRING_SNAPPY } from './MotionPrimitives';
+import { ModalShell } from './ModalShell';
+import { AnimatedSegmentedControl } from './MotionPrimitives';
 
 const QUICK_EMOJIS = ['🦊', '⚡', '🎬', '🎙️', '🚀', '✨', '🎧', '🐯'];
 const QUICK_COLORS = ['#0071E3', '#5856D6', '#10B981', '#EC4899', '#F59E0B', '#EF4444'];
@@ -25,6 +25,7 @@ const QUICK_COLORS = ['#0071E3', '#5856D6', '#10B981', '#EC4899', '#F59E0B', '#E
 export function AuthGateModal() {
   const {
     user,
+    quota,
     authModalOpen,
     setAuthModalOpen,
     authModalMode,
@@ -147,34 +148,19 @@ export function AuthGateModal() {
   }
 
   return (
-    <AnimatePresence>
-      {authModalOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-          onClick={() => setAuthModalOpen(false)}
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.94, y: 16 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.94, y: 16 }}
-            transition={SPRING_SNAPPY}
-            onClick={(e) => e.stopPropagation()}
-            className="apple-card w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-[var(--shadow-float)] border border-[var(--border-strong)] relative my-auto"
-          >
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(false)}
-              className="absolute top-3.5 right-3.5 z-10 w-8 h-8 rounded-full bg-[var(--bg-surface-muted)] hover:bg-[var(--border-strong)] flex items-center justify-center"
-            >
-              <X className="w-4 h-4" />
-            </button>
+    <ModalShell open={authModalOpen} onClose={() => setAuthModalOpen(false)} zIndexClass="z-[70]">
+      <button
+        type="button"
+        onClick={() => setAuthModalOpen(false)}
+        className="absolute top-3.5 right-3.5 z-10 w-8 h-8 rounded-full bg-[var(--bg-surface-muted)] hover:bg-[var(--border-strong)] flex items-center justify-center"
+      >
+        <X className="w-4 h-4" />
+      </button>
 
-            {showingProfile && user ? (
-              /* Logged-in Facebook Profile View */
-              <div>
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {showingProfile && user ? (
+          /* Logged-in Facebook Profile View */
+          <div>
                 <div
                   className="h-28 sm:h-36 w-full relative"
                   style={{ background: user.coverGradient }}
@@ -268,6 +254,37 @@ export function AuthGateModal() {
                     </div>
                   )}
 
+                  {quota && (
+                    <div className="apple-inset p-3.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-[var(--text-primary)]">
+                          Hạn Mức Hôm Nay • Gói {quota.planLabel}
+                        </span>
+                        <span className="text-[var(--text-tertiary)]">Làm mới 00:00 (GMT+7)</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                        <div className="p-2 rounded-xl bg-[var(--bg-surface)]">
+                          <div className="text-xs font-bold text-[var(--accent-blue)]">
+                            {quota.aiCredits.remaining}/{quota.aiCredits.limit}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)]">Lượt AI</div>
+                        </div>
+                        <div className="p-2 rounded-xl bg-[var(--bg-surface)]">
+                          <div className="text-xs font-bold text-[var(--accent-green)]">
+                            {quota.renders.remaining}/{quota.renders.limit}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)]">Xuất Video</div>
+                        </div>
+                        <div className="p-2 rounded-xl bg-[var(--bg-surface)]">
+                          <div className="text-xs font-bold text-[#8B5CF6]">
+                            {quota.ttsPreviews.remaining}/{quota.ttsPreviews.limit}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)]">Nghe Giọng</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
@@ -355,7 +372,7 @@ export function AuthGateModal() {
               </div>
             ) : (
               /* Facebook-Style Split Login / Register Portal */
-              <div className="grid grid-cols-1 md:grid-cols-12">
+              <div className="grid grid-cols-1 md:grid-cols-12 min-h-full">
                 <div className="hidden md:flex md:col-span-5 flex-col justify-between p-6 text-white bg-gradient-to-br from-[#0071E3] via-[#4F46E5] to-[#7C3AED]">
                   <div className="space-y-3">
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-[11px] font-bold">
@@ -372,8 +389,12 @@ export function AuthGateModal() {
 
                   <div className="space-y-2.5 text-xs text-white/90 pt-6">
                     <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 shrink-0" />
+                      <span>AI Lumina tích hợp sẵn — 40 AI & 10 Render/ngày</span>
+                    </div>
+                    <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>Lưu công thức hook & cấu hình YPP riêng</span>
+                      <span>Lưu dự án, công thức hook & cấu hình riêng</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <Video className="w-4 h-4 shrink-0" />
@@ -547,15 +568,13 @@ export function AuthGateModal() {
                       onClick={handleGuest}
                       className="apple-btn-secondary w-full py-2.5 text-xs font-semibold"
                     >
-                      Vào Nhanh Bằng Tài Khoản Khách (Không Cần Mật Khẩu)
+                      Dùng Thử Nhanh Tài Khoản Khách (8 AI + 2 Render/ngày)
                     </button>
                   </div>
                 </div>
               </div>
             )}
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </ModalShell>
   );
 }

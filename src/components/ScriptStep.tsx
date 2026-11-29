@@ -290,7 +290,7 @@ export function ScriptStep() {
           <div className="text-xs text-[var(--text-secondary)]">
             {hasGeminiKey ? (
               <span className="text-[var(--accent-green)] font-medium">
-                ● Gemini 4 Hydrogen sẵn sàng phân tích đa phương tiện
+                ● AI Lumina sẵn sàng phân tích đa phương tiện
               </span>
             ) : (
               <span>● Bộ biên tập kịch bản đa ngôn ngữ sẵn sàng</span>
@@ -355,7 +355,7 @@ export function ScriptStep() {
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-bold text-[var(--accent-blue)] flex items-center gap-1.5">
                   <Wand2 className="w-3.5 h-3.5" />
-                  {lastAiReport.usedAi ? 'Gemini 4 đã tối ưu kịch bản' : 'Tối ưu thông minh đã áp dụng'}
+                  {lastAiReport.usedAi ? 'AI Lumina đã tối ưu kịch bản' : 'Tối ưu thông minh đã áp dụng'}
                 </span>
                 <span className="font-bold text-[var(--accent-green)] tabular-nums">
                   YPP {lastAiReport.scoreBefore} → {lastAiReport.scoreAfter}/100 • +{lastAiReport.retentionBoostPct}% giữ chân

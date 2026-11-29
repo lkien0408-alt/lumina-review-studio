@@ -12,6 +12,11 @@ import type {
   LiveStreamSession,
   OnlineUser,
 } from '../communityTypes.js';
+import {
+  getRotatingOnlineBots,
+  onRealUserChatMessage,
+  onRealUserLiveStarted,
+} from './communityBotService.js';
 import { appendChannelMessage, upsertCommunityProfile } from './communityStore.js';
 
 interface ClientConn {
@@ -22,8 +27,8 @@ interface ClientConn {
   status: OnlineUser['status'];
   activeCallPeerSocketId?: string;
   activeCallId?: string;
-  hostingLiveId?: string;
   watchingLiveId?: string;
+  hostingLiveId?: string;
   activeRoomId?: string;
 }
 
@@ -34,11 +39,22 @@ interface LiveStreamEntry {
 
 const MAX_LIVE_VIEWERS = 12;
 const MAX_ROOM_PEERS = 6;
+const CALL_RING_TIMEOUT_MS = 45_000;
 const ALLOWED_TOPICS: CommunityPostTopic[] = ['ypp', 'script', 'editing', 'showcase', 'qa'];
 
 const clients = new Map<string, ClientConn>();
 const liveStreams = new Map<string, LiveStreamEntry>();
 const groupRooms = new Map<string, GroupCallRoom>();
+const callRingTimers = new Map<string, NodeJS.Timeout>();
+
+function clearRingTimer(callId?: string): void {
+  if (!callId) return;
+  const timer = callRingTimers.get(callId);
+  if (timer) {
+    clearTimeout(timer);
+    callRingTimers.delete(callId);
+  }
+}
 
 function safeSend(ws: WebSocket | undefined, payload: unknown): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -74,6 +90,7 @@ function toOnlineUser(conn: ClientConn): OnlineUser | null {
   if (!conn.profile) return null;
   return {
     ...conn.profile,
+    isBot: false,
     socketId: conn.socketId,
     status: conn.status,
   };
@@ -94,6 +111,11 @@ export function listOnlineUsers(): OnlineUser[] {
     const prev = byUserId.get(user.userId);
     if (!prev || statusPriority(user.status) >= statusPriority(prev.status)) {
       byUserId.set(user.userId, user);
+    }
+  }
+  for (const bot of getRotatingOnlineBots()) {
+    if (!byUserId.has(bot.userId)) {
+      byUserId.set(bot.userId, bot);
     }
   }
   return Array.from(byUserId.values());
@@ -132,6 +154,10 @@ export function broadcastPostUpdated(post: CommunityPost): void {
 
 export function broadcastPostDeleted(postId: string): void {
   broadcastAll({ type: 'post:deleted', postId });
+}
+
+export function isLiveStreamActive(streamId: string): boolean {
+  return liveStreams.has(streamId);
 }
 
 function parseDmUserIds(channelId: string): [string, string] | null {
@@ -176,6 +202,7 @@ function broadcastRoomsList(): void {
 function cleanupCallForClient(conn: ClientConn, notifyReason?: string): void {
   const peerId = conn.activeCallPeerSocketId;
   const callId = conn.activeCallId;
+  clearRingTimer(callId);
   conn.activeCallPeerSocketId = undefined;
   conn.activeCallId = undefined;
   conn.status = computeStatus(conn);
@@ -269,7 +296,17 @@ function leaveCurrentRoom(conn: ClientConn): void {
   broadcastRoomsList();
 }
 
-function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>): void {
+function broadcastToLiveStream(streamId: string, payload: unknown): void {
+  const entry = liveStreams.get(streamId);
+  if (!entry) return;
+  const hostConn = clients.get(entry.session.hostSocketId);
+  if (hostConn) safeSend(hostConn.ws, payload);
+  for (const vSid of entry.viewerSockets) {
+    safeSend(clients.get(vSid)?.ws, payload);
+  }
+}
+
+async function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>): Promise<void> {
   const type = String(rawMsg.type || '');
 
   if (type === 'auth' || type === 'profile:update') {
@@ -278,7 +315,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       safeSend(conn.ws, { type: 'error', message: 'Thiếu thông tin tài khoản cộng đồng.' });
       return;
     }
-    const saved = upsertCommunityProfile({
+    const saved = await upsertCommunityProfile({
       userId: String(rawProf.userId),
       displayName: String(rawProf.displayName),
       avatarEmoji: String(rawProf.avatarEmoji || '🎬'),
@@ -286,6 +323,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       avatarUrl: rawProf.avatarUrl ? String(rawProf.avatarUrl) : undefined,
       role: String(rawProf.role || 'Creator Studio'),
       bio: String(rawProf.bio || ''),
+      isBot: false,
       lastSeenAt: new Date().toISOString(),
       createdAt: rawProf.createdAt || new Date().toISOString(),
     });
@@ -312,7 +350,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
     const channelId = String(rawMsg.channelId || '').trim();
     const content = String(rawMsg.content || '').trim();
     if (!channelId || !content) return;
-    const savedMsg: CommunityMessage = appendChannelMessage({
+    const savedMsg: CommunityMessage = await appendChannelMessage({
       channelId,
       senderId: conn.profile.userId,
       senderName: conn.profile.displayName,
@@ -321,6 +359,22 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       content,
     });
     sendToChannelParticipants(channelId, { type: 'chat:message', message: savedMsg });
+
+    // Trigger natural community bot response in public channels & bot DMs
+    onRealUserChatMessage(channelId, savedMsg, {
+      emitTyping: (ch, bot, isTyping) => {
+        sendToChannelParticipants(ch, {
+          type: 'chat:typing',
+          channelId: ch,
+          userId: bot.userId,
+          displayName: bot.displayName,
+          isTyping,
+        });
+      },
+      emitMessage: (ch, botMsg) => {
+        sendToChannelParticipants(ch, { type: 'chat:message', message: botMsg });
+      },
+    });
     return;
   }
 
@@ -349,7 +403,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
     const callId = typeof rawMsg.callId === 'string' && rawMsg.callId ? rawMsg.callId : uuid();
 
     let target: ClientConn | undefined;
-    if (targetSocketId) {
+    if (targetSocketId && !targetSocketId.startsWith('bot-presence:')) {
       const candidate = clients.get(targetSocketId);
       if (candidate && candidate.socketId !== conn.socketId && candidate.ws.readyState === WebSocket.OPEN) {
         target = candidate;
@@ -370,7 +424,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
         type: 'call:unavailable',
         callId,
         targetUserId,
-        reason: 'Người này hiện không trực tuyến hoặc chưa mở studio.',
+        reason: 'Người này hiện không trực tuyến trên tab trình duyệt thật (hãy nhắn tin DM hoặc mở tab thứ 2 để test WebRTC P2P).',
       });
       return;
     }
@@ -388,6 +442,17 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
     conn.activeCallId = callId;
     target.activeCallPeerSocketId = conn.socketId;
     target.activeCallId = callId;
+
+    clearRingTimer(callId);
+    callRingTimers.set(
+      callId,
+      setTimeout(() => {
+        if (conn.activeCallId === callId && target.activeCallId === callId) {
+          cleanupCallForClient(conn, 'Không có phản hồi sau 45 giây.');
+          broadcastPresence();
+        }
+      }, CALL_RING_TIMEOUT_MS),
+    );
 
     safeSend(conn.ws, {
       type: 'call:ringing',
@@ -409,6 +474,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
     const peer = clients.get(String(rawMsg.toSocketId || conn.activeCallPeerSocketId || ''));
     if (!peer) return;
     const callId = String(rawMsg.callId || conn.activeCallId || '');
+    clearRingTimer(callId);
     conn.status = 'in_call';
     peer.status = 'in_call';
     safeSend(peer.ws, {
@@ -424,6 +490,7 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
   if (type === 'call:reject') {
     const peer = clients.get(String(rawMsg.toSocketId || conn.activeCallPeerSocketId || ''));
     const callId = String(rawMsg.callId || conn.activeCallId || '');
+    clearRingTimer(callId);
     conn.activeCallPeerSocketId = undefined;
     conn.activeCallId = undefined;
     conn.status = computeStatus(conn);
@@ -497,6 +564,48 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
     safeSend(conn.ws, { type: 'live:started', session });
     broadcastLiveList();
     broadcastPresence();
+
+    onRealUserLiveStarted(session, {
+      isStreamActive: (sid) => liveStreams.has(sid),
+      sendLiveChat: (sid, bot, text) => {
+        const entry = liveStreams.get(sid);
+        if (!entry) return;
+        const chatMsg: LiveChatMessage = {
+          id: uuid(),
+          senderId: bot.userId,
+          senderName: bot.displayName,
+          senderAvatar: bot.avatarEmoji,
+          senderColor: bot.avatarColor,
+          text,
+          createdAt: new Date().toISOString(),
+        };
+        entry.session.recentMessages = [...entry.session.recentMessages, chatMsg].slice(-80);
+        broadcastToLiveStream(sid, { type: 'live:chat', streamId: sid, message: chatMsg });
+      },
+      sendLiveReaction: (sid, bot, emoji) => {
+        if (!liveStreams.has(sid)) return;
+        broadcastToLiveStream(sid, {
+          type: 'live:reaction',
+          streamId: sid,
+          id: uuid(),
+          emoji,
+          senderName: bot.displayName,
+        });
+      },
+    });
+    return;
+  }
+
+  if (type === 'live:source-updated') {
+    const streamId = String(rawMsg.streamId || conn.hostingLiveId || '');
+    const entry = liveStreams.get(streamId);
+    if (!entry || entry.session.hostSocketId !== conn.socketId) return;
+    const mode = rawMsg.sourceMode;
+    if (mode === 'camera' || mode === 'screen' || mode === 'screen_cam' || mode === 'demo') {
+      entry.session.sourceMode = mode;
+      broadcastToLiveStream(streamId, { type: 'live:source-updated', streamId, sourceMode: mode });
+      broadcastLiveList();
+    }
     return;
   }
 
@@ -548,6 +657,22 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
     return;
   }
 
+  if (type === 'live:request-offer') {
+    const streamId = String(rawMsg.streamId || conn.watchingLiveId || '');
+    const entry = liveStreams.get(streamId);
+    if (!entry) return;
+    const hostConn = clients.get(entry.session.hostSocketId);
+    if (hostConn) {
+      safeSend(hostConn.ws, {
+        type: 'live:viewer-joined',
+        streamId,
+        viewerSocketId: conn.socketId,
+        viewer: toOnlineUser(conn),
+      });
+    }
+    return;
+  }
+
   if (type === 'live:leave') {
     cleanupViewerFromStream(conn);
     return;
@@ -579,32 +704,21 @@ function handleClientMessage(conn: ClientConn, rawMsg: Record<string, unknown>):
       createdAt: new Date().toISOString(),
     };
     entry.session.recentMessages = [...entry.session.recentMessages, chatMsg].slice(-80);
-    const payload = { type: 'live:chat', streamId, message: chatMsg };
-    const hostConn = clients.get(entry.session.hostSocketId);
-    if (hostConn) safeSend(hostConn.ws, payload);
-    for (const vSid of entry.viewerSockets) {
-      safeSend(clients.get(vSid)?.ws, payload);
-    }
+    broadcastToLiveStream(streamId, { type: 'live:chat', streamId, message: chatMsg });
     return;
   }
 
   if (type === 'live:reaction') {
     const streamId = String(rawMsg.streamId || '');
     const emoji = String(rawMsg.emoji || '❤️').slice(0, 8);
-    const entry = liveStreams.get(streamId);
-    if (!entry) return;
-    const payload = {
+    if (!liveStreams.has(streamId)) return;
+    broadcastToLiveStream(streamId, {
       type: 'live:reaction',
       streamId,
       id: uuid(),
       emoji,
       senderName: conn.profile.displayName,
-    };
-    const hostConn = clients.get(entry.session.hostSocketId);
-    if (hostConn) safeSend(hostConn.ws, payload);
-    for (const vSid of entry.viewerSockets) {
-      safeSend(clients.get(vSid)?.ws, payload);
-    }
+    });
     return;
   }
 
@@ -750,14 +864,21 @@ export function attachCommunityWebSocket(httpServer: HttpServer): WebSocketServe
     });
 
     ws.on('message', (data) => {
+      let parsed: Record<string, unknown> | null = null;
       try {
-        const parsed = JSON.parse(data.toString()) as Record<string, unknown>;
-        if (parsed && typeof parsed === 'object') {
-          handleClientMessage(conn, parsed);
+        const raw = JSON.parse(data.toString()) as unknown;
+        if (raw && typeof raw === 'object') {
+          parsed = raw as Record<string, unknown>;
         }
       } catch {
         safeSend(ws, { type: 'error', message: 'Dữ liệu WebSocket không hợp lệ.' });
+        return;
       }
+      if (!parsed) return;
+      handleClientMessage(conn, parsed).catch((err) => {
+        console.error('[WS Handle Error]', err);
+        safeSend(ws, { type: 'error', message: 'Lỗi xử lý tín hiệu cộng đồng.' });
+      });
     });
 
     ws.on('close', () => {

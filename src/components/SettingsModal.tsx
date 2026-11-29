@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import {
   X,
   KeyRound,
@@ -13,12 +12,15 @@ import {
   Radar,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { useStudio } from '../context/StudioContext';
-import { AnimatedSegmentedControl, SPRING_SNAPPY } from './MotionPrimitives';
+import { ModalShell } from './ModalShell';
+import { AnimatedSegmentedControl } from './MotionPrimitives';
 
 type SettingsTab = 'ai' | 'youtube' | 'tiktok' | 'system';
 
 export function SettingsModal() {
+  const { user: authUser, quota } = useAuth();
   const {
     settingsOpen,
     setSettingsOpen,
@@ -105,7 +107,7 @@ export function SettingsModal() {
       const res = await api.testGemini(geminiApiKey.trim() || undefined);
       notify(res.message, 'success');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Test Gemini thất bại', 'error');
+      notify(err instanceof Error ? err.message : 'Test AI Lumina thất bại', 'error');
     } finally {
       setTestingGemini(false);
     }
@@ -139,130 +141,137 @@ export function SettingsModal() {
   const caps = health?.capabilities;
 
   return (
-    <AnimatePresence>
-      {settingsOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/45 backdrop-blur-md"
-          onClick={() => setSettingsOpen(false)}
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={SPRING_SNAPPY}
-            onClick={(e) => e.stopPropagation()}
-            className="apple-card w-full max-w-2xl overflow-hidden shadow-[var(--shadow-float)]"
+    <ModalShell open={settingsOpen} onClose={() => setSettingsOpen(false)}>
+      <div className="shrink-0 flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--border-hairline)] gap-3">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold tracking-tight truncate">Cài Đặt Lumina Studio</h2>
+          <p className="text-xs text-[var(--text-secondary)] leading-snug">
+            Quản lý AI Lumina, ElevenLabs, YouTube/TikTok OAuth và tăng tốc phần cứng
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false);
+              setActiveView('autopilot');
+            }}
+            className="apple-btn-secondary px-3 py-1.5 text-xs flex items-center gap-1.5"
           >
-            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--border-hairline)] gap-3">
-              <div className="min-w-0">
-                <h2 className="text-base font-semibold tracking-tight truncate">Cài Đặt Lumina Studio</h2>
-                <p className="text-xs text-[var(--text-secondary)] leading-snug">
-                  Quản lý Gemini AI, ElevenLabs, YouTube/TikTok OAuth và tăng tốc phần cứng
-                </p>
+            <Radar className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
+            <span className="hidden sm:inline">Cấu hình Auto-Pilot</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(false)}
+            className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-surface-muted)] hover:opacity-80"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="shrink-0 px-4 sm:px-6 pt-3.5 pb-1">
+        <AnimatedSegmentedControl<SettingsTab>
+          layoutId="settingsTabPill"
+          columns={4}
+          size="sm"
+          value={tab}
+          onChange={setTab}
+          options={tabs.map((t) => {
+            const Icon = t.icon;
+            return {
+              id: t.id,
+              label: t.label,
+              icon: <Icon className="w-3.5 h-3.5 shrink-0" />,
+            };
+          })}
+        />
+      </div>
+
+      <div className="flex-1 min-h-0 p-4 sm:p-6 overflow-y-auto space-y-5">
+        {tab === 'ai' && (
+          <>
+            <div className="apple-inset p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold">AI Lumina Tích Hợp Sẵn</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Hệ thống đã tích hợp trực tiếp AI Lumina phân tích video, giọng đọc 11 ngôn ngữ & tạo nhạc nền — bạn không cần tự cài đặt API Key.
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${
+                    settings?.hasGeminiKey
+                      ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
+                      : 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
+                  }`}
+                >
+                  {settings?.hasGeminiKey ? 'Đang hoạt động' : 'Đang tạm bảo trì'}
+                </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+
+              {quota && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                  {[
+                    { label: 'Lượt AI Lumina', val: quota.aiCredits },
+                    { label: 'Xuất Video Cloud', val: quota.renders },
+                    { label: 'Nghe Thử Giọng AI', val: quota.ttsPreviews },
+                  ].map((item) => {
+                    const pct = Math.min(100, Math.round((item.val.remaining / Math.max(1, item.val.limit)) * 100));
+                    return (
+                      <div key={item.label} className="p-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-[var(--text-secondary)]">{item.label}</span>
+                          <span className="font-bold tabular-nums">{item.val.remaining}/{item.val.limit}</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
+                          <div className="h-full rounded-full bg-[var(--accent-blue)]" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Gói hiện tại: <strong>{quota?.planLabel || (authUser ? 'Thành Viên' : 'Chưa đăng nhập')}</strong> • Làm mới 00:00 hằng ngày (GMT+7)
+                </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    setActiveView('autopilot');
-                  }}
-                  className="apple-btn-secondary px-3 py-1.5 text-xs flex items-center gap-1.5"
+                  onClick={handleTestGemini}
+                  disabled={testingGemini}
+                  className="apple-btn-secondary px-4 py-2 text-xs"
                 >
-                  <Radar className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
-                  <span className="hidden sm:inline">Cấu hình Auto-Pilot</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(false)}
-                  className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-surface-muted)] hover:opacity-80"
-                >
-                  <X className="w-4 h-4" />
+                  {testingGemini ? 'Đang kiểm tra...' : 'Kiểm Tra Kết Nối AI Lumina'}
                 </button>
               </div>
+
+              {authUser?.plan === 'admin' && (
+                <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2">
+                  <label className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                    Quản trị viên (Admin): Cập nhật khóa dịch vụ AI ({settings?.geminiKeyPreview || 'Mặc định ENV'})
+                  </label>
+                  <input
+                    type="password"
+                    value={geminiApiKey}
+                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                    placeholder="Dán khóa mới nếu Admin muốn cập nhật"
+                    className="apple-input w-full px-3.5 py-2 text-xs"
+                  />
+                </div>
+              )}
             </div>
 
-            <div className="px-4 sm:px-6 pt-4">
-              <AnimatedSegmentedControl<SettingsTab>
-                layoutId="settingsTabPill"
-                columns={4}
-                size="sm"
-                value={tab}
-                onChange={setTab}
-                options={tabs.map((t) => {
-                  const Icon = t.icon;
-                  return {
-                    id: t.id,
-                    label: t.label,
-                    icon: <Icon className="w-3.5 h-3.5 shrink-0" />,
-                  };
-                })}
-              />
-            </div>
-
-            <div className="p-4 sm:p-6 max-h-[65vh] overflow-y-auto space-y-5">
-              {tab === 'ai' && (
-                <>
-                  <div className="apple-inset p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold">Google Gemini API Key</h3>
-                        <p className="text-xs text-[var(--text-secondary)]">
-                          Dùng cho phân tích video đa quốc gia (gemini-4-hydrogen), giọng đọc tự nhiên 11 ngôn ngữ (gemini-3.8-flash-tts) & nhạc nền (lyria-3.5).
-                        </p>
-                      </div>
-                      <span
-                        className={`text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${
-                          settings?.hasGeminiKey
-                            ? 'bg-[var(--accent-green-soft)] text-[var(--accent-green)]'
-                            : 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
-                        }`}
-                      >
-                        {settings?.hasGeminiKey ? `Đã lưu (${settings.geminiKeyPreview})` : 'Chưa có key'}
-                      </span>
-                    </div>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="password"
-                        value={geminiApiKey}
-                        onChange={(e) => setGeminiApiKey(e.target.value)}
-                        placeholder="Dán AIza... mới để cập nhật"
-                        className="apple-input flex-1 px-3.5 py-2.5 text-sm min-w-0"
-                      />
-                      <div className="flex flex-wrap gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={handleTestGemini}
-                          disabled={testingGemini}
-                          className="apple-btn-secondary px-4 py-2.5 text-xs"
-                        >
-                          {testingGemini ? 'Đang thử...' : 'Kiểm tra'}
-                        </button>
-                        <a
-                          href="https://aistudio.google.com/apikey"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="apple-btn-secondary px-3 py-2.5 text-xs inline-flex items-center gap-1 text-[var(--accent-blue)]"
-                        >
-                          <span>Lấy Key</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </div>
-                    </div>
-                  </div>
-
-              <div className="apple-inset p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold">ElevenLabs API Key (Tùy chọn)</h3>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      Bổ sung giọng ElevenLabs Multilingual v2 bên cạnh Gemini 3.8 TTS và giọng Neural miễn phí.
-                    </p>
-                  </div>
+            <div className="apple-inset p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">ElevenLabs API Key (Tùy chọn)</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Bổ sung giọng ElevenLabs Multilingual v2 bên cạnh AI Lumina Voice và giọng Neural miễn phí.
+                  </p>
+                </div>
                   <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-surface)] text-[var(--text-secondary)]">
                     {settings?.hasElevenLabsKey
                       ? `Đã lưu (${settings.elevenLabsKeyPreview})`
@@ -570,6 +579,24 @@ export function SettingsModal() {
                 ))}
               </div>
 
+              {health?.database && (
+                <div className="apple-inset p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">Trạng Thái Lưu Trữ Hệ Thống</span>
+                    <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-[var(--accent-green-soft)] text-[var(--accent-green)] tabular-nums">
+                      Hoạt động • {health.database.latencyMs}ms
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                    <span>Thành viên: <strong>{health.database.counts.realUsers}</strong></span>
+                    <span>Bài viết: <strong>{health.database.counts.posts}</strong></span>
+                    <span>Bình luận: <strong>{health.database.counts.comments}</strong></span>
+                    <span>Tin nhắn: <strong>{health.database.counts.messages}</strong></span>
+                    <span>Dự án Studio: <strong>{health.database.counts.projects}</strong></span>
+                  </div>
+                </div>
+              )}
+
               {caps?.encoders && caps.encoders.length > 0 && (
                 <div className="apple-inset p-3.5 space-y-2">
                   <p className="text-xs font-semibold">Phần cứng tăng tốc Render (H.264):</p>
@@ -593,7 +620,7 @@ export function SettingsModal() {
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]">
+        <div className="shrink-0 flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]">
           <button
             type="button"
             onClick={() => setSettingsOpen(false)}
@@ -610,9 +637,6 @@ export function SettingsModal() {
             {saving ? 'Đang lưu...' : 'Lưu Cài Đặt'}
           </button>
         </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </ModalShell>
   );
 }

@@ -32,7 +32,10 @@ import type {
   TtsEngine,
 } from '../types';
 
+import { useAuth } from './AuthContext';
+
 export type ActiveView =
+  | 'intro'
   | 'express'
   | 'autopilot'
   | 'import'
@@ -43,6 +46,7 @@ export type ActiveView =
   | 'community';
 
 const VIEW_ORDER: Record<ActiveView, number> = {
+  intro: -1,
   express: 0,
   autopilot: 1,
   import: 2,
@@ -210,14 +214,22 @@ interface StudioContextValue {
 const StudioContext = createContext<StudioContextValue | null>(null);
 
 export function StudioProvider({ children }: { children: ReactNode }) {
-  const initialView: ActiveView =
-    typeof window !== 'undefined' && window.location.pathname.startsWith('/community')
-      ? 'community'
-      : 'express';
+  const { user: authUser, loadingAuth } = useAuth();
+  const initialView: ActiveView = (() => {
+    if (typeof window === 'undefined') return 'intro';
+    if (window.location.pathname.startsWith('/community')) return 'community';
+    if (window.location.pathname.startsWith('/intro')) return 'intro';
+    try {
+      return localStorage.getItem('lumina_auth_token_v1') ? 'express' : 'intro';
+    } catch {
+      return 'intro';
+    }
+  })();
   const [darkMode, setDarkMode] = useState(false);
   const [activeView, setActiveViewState] = useState<ActiveView>(initialView);
   const [viewDirection, setViewDirection] = useState<1 | -1>(1);
   const activeViewRef = useRef<ActiveView>(initialView);
+  const prevAuthUserIdRef = useRef<string | null>(null);
 
   const setActiveView = useCallback((next: ActiveView) => {
     const prev = activeViewRef.current;
@@ -294,6 +306,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const pauseAllDomMedia = useCallback((exceptEl?: HTMLMediaElement | null) => {
     document.querySelectorAll('audio, video').forEach((node) => {
       const el = node as HTMLMediaElement;
+      if (el.dataset.webrtcMedia === 'true') return; // Never pause concurrent WebRTC Call/Live/Room streams!
       if (el !== exceptEl && !el.paused) {
         el.pause();
       }
@@ -314,7 +327,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     pauseAllDomMedia(null);
   }, [stopAudio, pauseAllDomMedia]);
 
-  // Global DOM play guard: prevents ANY two audio/video players from overlapping
+  // Global DOM play guard: prevents studio audio/video previews from overlapping without interfering with WebRTC streams
   useEffect(() => {
     const onPlayCapture = (ev: Event) => {
       const target = ev.target;
@@ -322,7 +335,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (target !== audioRef.current) {
           stopAudio();
         }
-        pauseAllDomMedia(target);
+        if (target.dataset.webrtcMedia === 'true') {
+          pauseAllDomMedia(null);
+        } else {
+          pauseAllDomMedia(target);
+        }
       }
     };
     document.addEventListener('play', onPlayCapture, true);
@@ -334,7 +351,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   // Initialize shared exclusive Audio element
   useEffect(() => {
     const audio = new Audio();
-    audio.preload = 'metadata';
+    audio.preload = 'auto';
     audioRef.current = audio;
 
     const onTime = () => setAudioCurrentTime(audio.currentTime || 0);
@@ -378,6 +395,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setAudioCurrentTime(0);
       setPlayingAudioId(id);
       audio.play().catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         setPlayingAudioId(null);
         notify(`Không phát được âm thanh: ${err instanceof Error ? err.message : ''}`, 'error');
       });
@@ -451,14 +469,22 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [hRes, pRes, apRes, jobsRes] = await Promise.all([
-        api.health(),
+      const hRes = await api.health();
+      setHealth(hRes);
+      setSettings(hRes.settings);
+
+      if (!authUser) {
+        setProjects([]);
+        setActiveProject(null);
+        setCompliance(null);
+        return;
+      }
+
+      const [pRes, apRes, jobsRes] = await Promise.all([
         api.listProjects(),
         api.getAutoPilotConfig(),
         api.listActiveServerJobs().catch(() => ({ ok: true, jobs: [] as ServerAzJob[] })),
       ]);
-      setHealth(hRes);
-      setSettings(hRes.settings);
       setProjects(pRes.projects);
       setAutoPilotConfig(apRes.config);
       setAutoPilotLogs(apRes.logs);
@@ -481,10 +507,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore boot race
     }
-  }, []);
+  }, [authUser]);
 
   useEffect(() => {
+    if (loadingAuth) return;
     refreshAll();
+    const curUid = authUser?.userId || null;
+    if (!prevAuthUserIdRef.current && curUid && activeViewRef.current === 'intro') {
+      setActiveView('express');
+    }
+    prevAuthUserIdRef.current = curUid;
+  }, [loadingAuth, authUser?.userId, refreshAll, setActiveView]);
+
+  useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
       if (ev.data?.type === 'lumina-oauth') {
         api.getSettings().then((s) => {
@@ -495,7 +530,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [refreshAll, notify]);
+  }, [notify]);
 
   // App-level persistent Express Pipeline Polling (never drops when changing tabs!)
   const activeExpressIds = useMemo(
@@ -846,7 +881,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         });
         notify(
           res.usedAi
-            ? 'Gemini 4 đã tự cân chỉnh thông số Auto-Pilot!'
+            ? 'AI Lumina đã tự cân chỉnh thông số Auto-Pilot!'
             : 'Đã tự tối ưu thông số Auto-Pilot chuẩn YPP!',
           'success',
         );

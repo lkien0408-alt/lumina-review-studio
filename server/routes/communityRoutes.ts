@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { GoogleGenAI } from '@google/genai';
 import express from 'express';
+import { createInteractionWithFallback, GEMINI_FAST_TEXT_CHAIN } from '../services/geminiClient.js';
 import multer from 'multer';
 import { v4 as uuid } from 'uuid';
 import type {
@@ -10,7 +10,12 @@ import type {
   CommunityTopic,
   ReactionType,
 } from '../communityTypes.js';
-import { getSettings, toMediaUrl } from '../store.js';
+import { getRequestAuthUser, requireAuth, requireQuota } from '../services/authService.js';
+import {
+  onRealUserCommentCreated,
+  onRealUserPostCreated,
+  triggerHourlyBotPost,
+} from '../services/communityBotService.js';
 import {
   broadcastPostCreated,
   broadcastPostDeleted,
@@ -30,6 +35,8 @@ import {
   togglePostReaction,
   upsertCommunityProfile,
 } from '../services/communityStore.js';
+import { getSettings, toMediaUrl } from '../store.js';
+import { resolveCostOptimizedIceServers } from '../services/twilioTurnService.js';
 
 const VALID_POST_TOPICS = new Set<CommunityPostTopic>(['ypp', 'script', 'editing', 'showcase', 'qa']);
 const VALID_REACTIONS = new Set<ReactionType>(['like', 'love', 'fire', 'haha', 'insightful']);
@@ -60,103 +67,120 @@ const upload = multer({
 export function createCommunityRouter(): express.Router {
   const router = express.Router();
 
-  router.get('/bootstrap', (_req, res) => {
-    const posts = listCommunityPosts();
-    const realtime = getRealtimeSnapshot();
-    const generalMessages = listChannelMessages('room:general');
-    res.json({
-      ok: true,
-      posts,
-      onlineUsers: realtime.onlineUsers,
-      liveStreams: realtime.liveStreams,
-      groupRooms: realtime.groupRooms,
-      generalMessages,
-    });
+  router.get('/ice-servers', async (_req, res) => {
+    const resolved = await resolveCostOptimizedIceServers();
+    res.json({ ok: true, ...resolved });
   });
 
-  router.post('/profile', (req, res) => {
-    const body = (req.body || {}) as Partial<CommunityProfile>;
-    if (!body.userId || !body.displayName?.trim()) {
-      res.status(400).json({ ok: false, message: 'Thiếu tên hiển thị hoặc ID thành viên.' });
-      return;
+  router.get('/bootstrap', async (_req, res) => {
+    try {
+      const [posts, generalMessages] = await Promise.all([
+        listCommunityPosts(),
+        listChannelMessages('room:general'),
+      ]);
+      const realtime = getRealtimeSnapshot();
+      res.json({
+        ok: true,
+        posts,
+        onlineUsers: realtime.onlineUsers,
+        liveStreams: realtime.liveStreams,
+        groupRooms: realtime.groupRooms,
+        generalMessages,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
-    const saved = upsertCommunityProfile({
-      userId: String(body.userId),
-      displayName: String(body.displayName),
-      avatarEmoji: String(body.avatarEmoji || '🎬'),
-      avatarColor: String(body.avatarColor || '#0071E3'),
-      avatarUrl: body.avatarUrl ? String(body.avatarUrl) : undefined,
-      role: String(body.role || 'Creator Studio'),
-      bio: String(body.bio || ''),
+  });
+
+  router.post('/profile', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const body = (req.body || {}) as Partial<CommunityProfile>;
+    const saved = await upsertCommunityProfile({
+      userId: user.userId,
+      displayName: String(body.displayName || user.displayName),
+      avatarEmoji: String(body.avatarEmoji || user.avatarEmoji || '🎬'),
+      avatarColor: String(body.avatarColor || user.avatarColor || '#0071E3'),
+      avatarUrl: body.avatarUrl || user.avatarUrl,
+      role: String(body.role || user.role || 'Creator Studio'),
+      bio: String(body.bio ?? user.bio ?? ''),
+      isBot: false,
       lastSeenAt: new Date().toISOString(),
-      createdAt: body.createdAt || new Date().toISOString(),
+      createdAt: user.createdAt || new Date().toISOString(),
     });
     res.json({ ok: true, profile: saved });
   });
 
-  router.get('/posts', (req, res) => {
-    const topic = (req.query.topic as CommunityTopic) || 'all';
-    const q = (req.query.q as string) || '';
-    const posts = listCommunityPosts({ topic, q });
-    res.json({ ok: true, posts });
+  router.get('/posts', async (req, res) => {
+    try {
+      const topic = (req.query.topic as CommunityTopic) || 'all';
+      const q = (req.query.q as string) || '';
+      const posts = await listCommunityPosts({ topic, q });
+      res.json({ ok: true, posts });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
   });
 
-  router.post('/posts', (req, res) => {
-    const body = (req.body || {}) as {
-      authorId?: string;
-      authorName?: string;
-      authorAvatar?: string;
-      authorColor?: string;
-      authorAvatarUrl?: string;
-      authorRole?: string;
-      topic?: CommunityPostTopic;
-      content?: string;
-      formulaTip?: string;
-      mediaUrl?: string;
-      mediaType?: 'image' | 'video';
-      attachedProject?: AttachedProjectCard;
-    };
+  router.post('/posts', requireAuth, async (req, res) => {
+    try {
+      const user = (await getRequestAuthUser(req))!;
+      const body = (req.body || {}) as {
+        authorName?: string;
+        authorAvatar?: string;
+        authorColor?: string;
+        authorAvatarUrl?: string;
+        authorRole?: string;
+        topic?: CommunityPostTopic;
+        content?: string;
+        formulaTip?: string;
+        mediaUrl?: string;
+        mediaType?: 'image' | 'video';
+        attachedProject?: AttachedProjectCard;
+      };
 
-    const content = (body.content || '').trim();
-    if (!body.authorId || !body.authorName?.trim() || !content) {
-      res.status(400).json({ ok: false, message: 'Vui lòng nhập nội dung bài viết trước khi đăng.' });
-      return;
+      const content = (body.content || '').trim();
+      if (!content) {
+        res.status(400).json({ ok: false, message: 'Vui lòng nhập nội dung bài viết trước khi đăng.' });
+        return;
+      }
+      if (content.length > 5000) {
+        res.status(400).json({ ok: false, message: 'Nội dung bài viết tối đa 5.000 ký tự.' });
+        return;
+      }
+
+      const topic: CommunityPostTopic =
+        body.topic && VALID_POST_TOPICS.has(body.topic) ? body.topic : 'ypp';
+
+      const post = await createCommunityPost({
+        authorId: user.userId,
+        authorName: String(body.authorName || user.displayName),
+        authorAvatar: String(body.authorAvatar || user.avatarEmoji || '🎬'),
+        authorColor: String(body.authorColor || user.avatarColor || '#0071E3'),
+        authorAvatarUrl: body.authorAvatarUrl || user.avatarUrl,
+        authorRole: String(body.authorRole || user.role || 'Creator Studio'),
+        topic,
+        content,
+        formulaTip: body.formulaTip,
+        mediaUrl: body.mediaUrl,
+        mediaType: body.mediaType,
+        attachedProject: body.attachedProject,
+      });
+
+      broadcastPostCreated(post);
+      onRealUserPostCreated(post);
+      res.json({ ok: true, post });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
-    if (content.length > 5000) {
-      res.status(400).json({ ok: false, message: 'Nội dung bài viết tối đa 5.000 ký tự.' });
-      return;
-    }
-
-    const topic: CommunityPostTopic =
-      body.topic && VALID_POST_TOPICS.has(body.topic) ? body.topic : 'ypp';
-
-    const post = createCommunityPost({
-      authorId: String(body.authorId),
-      authorName: String(body.authorName),
-      authorAvatar: String(body.authorAvatar || '🎬'),
-      authorColor: String(body.authorColor || '#0071E3'),
-      authorAvatarUrl: body.authorAvatarUrl ? String(body.authorAvatarUrl) : undefined,
-      authorRole: String(body.authorRole || 'Creator Studio'),
-      topic,
-      content,
-      formulaTip: body.formulaTip,
-      mediaUrl: body.mediaUrl,
-      mediaType: body.mediaType,
-      attachedProject: body.attachedProject,
-    });
-
-    broadcastPostCreated(post);
-    res.json({ ok: true, post });
   });
 
-  router.delete('/posts/:id', (req, res) => {
-    const userId =
-      (req.body?.userId as string | undefined) || (req.query.userId as string | undefined) || '';
-    if (!userId) {
-      res.status(400).json({ ok: false, message: 'Thiếu định danh người xóa bài.' });
-      return;
-    }
-    const result = deleteCommunityPost(req.params.id, userId);
+  router.delete('/posts/:id', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const result = await deleteCommunityPost(
+      String(req.params.id),
+      user.userId,
+      user.plan === 'admin',
+    );
     if (!result.deleted) {
       res.status(result.reason === 'forbidden' ? 403 : 404).json({
         ok: false,
@@ -167,17 +191,18 @@ export function createCommunityRouter(): express.Router {
       });
       return;
     }
-    broadcastPostDeleted(req.params.id);
+    broadcastPostDeleted(String(req.params.id));
     res.json({ ok: true, deletedId: req.params.id });
   });
 
-  router.post('/posts/:id/react', (req, res) => {
-    const { userId, reaction } = (req.body || {}) as { userId?: string; reaction?: ReactionType };
-    if (!userId || !reaction || !VALID_REACTIONS.has(reaction)) {
-      res.status(400).json({ ok: false, message: 'Biểu cảm hoặc người dùng không hợp lệ.' });
+  router.post('/posts/:id/react', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const { reaction } = (req.body || {}) as { reaction?: ReactionType };
+    if (!reaction || !VALID_REACTIONS.has(reaction)) {
+      res.status(400).json({ ok: false, message: 'Biểu cảm không hợp lệ.' });
       return;
     }
-    const updated = togglePostReaction(req.params.id, userId, reaction);
+    const updated = await togglePostReaction(String(req.params.id), user.userId, reaction);
     if (!updated) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy bài viết.' });
       return;
@@ -186,13 +211,9 @@ export function createCommunityRouter(): express.Router {
     res.json({ ok: true, post: updated });
   });
 
-  router.post('/posts/:id/bookmark', (req, res) => {
-    const userId = String((req.body as { userId?: string } | undefined)?.userId || '');
-    if (!userId) {
-      res.status(400).json({ ok: false, message: 'Thiếu thông tin tài khoản.' });
-      return;
-    }
-    const updated = togglePostBookmark(req.params.id, userId);
+  router.post('/posts/:id/bookmark', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const updated = await togglePostBookmark(String(req.params.id), user.userId);
     if (!updated) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy bài viết.' });
       return;
@@ -201,10 +222,10 @@ export function createCommunityRouter(): express.Router {
     res.json({ ok: true, post: updated });
   });
 
-  router.post('/posts/:id/comments', (req, res) => {
+  router.post('/posts/:id/comments', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
     const body = (req.body || {}) as {
       parentId?: string;
-      authorId?: string;
       authorName?: string;
       authorAvatar?: string;
       authorColor?: string;
@@ -213,18 +234,18 @@ export function createCommunityRouter(): express.Router {
       content?: string;
     };
     const content = (body.content || '').trim();
-    if (!body.authorId || !body.authorName?.trim() || !content) {
+    if (!content) {
       res.status(400).json({ ok: false, message: 'Vui lòng nhập nội dung bình luận.' });
       return;
     }
-    const updated = addPostComment(req.params.id, {
+    const updated = await addPostComment(String(req.params.id), {
       parentId: body.parentId,
-      authorId: String(body.authorId),
-      authorName: String(body.authorName),
-      authorAvatar: String(body.authorAvatar || '🎬'),
-      authorColor: String(body.authorColor || '#0071E3'),
-      authorAvatarUrl: body.authorAvatarUrl ? String(body.authorAvatarUrl) : undefined,
-      authorRole: String(body.authorRole || 'Creator Studio'),
+      authorId: user.userId,
+      authorName: String(body.authorName || user.displayName),
+      authorAvatar: String(body.authorAvatar || user.avatarEmoji || '🎬'),
+      authorColor: String(body.authorColor || user.avatarColor || '#0071E3'),
+      authorAvatarUrl: body.authorAvatarUrl || user.avatarUrl,
+      authorRole: String(body.authorRole || user.role || 'Creator Studio'),
       content,
     });
     if (!updated) {
@@ -232,16 +253,20 @@ export function createCommunityRouter(): express.Router {
       return;
     }
     broadcastPostUpdated(updated);
+    const createdComment = updated.comments[updated.comments.length - 1];
+    if (createdComment) {
+      onRealUserCommentCreated(updated, createdComment);
+    }
     res.json({ ok: true, post: updated });
   });
 
-  router.post('/posts/:id/comments/:commentId/like', (req, res) => {
-    const userId = String((req.body as { userId?: string } | undefined)?.userId || '');
-    if (!userId) {
-      res.status(400).json({ ok: false, message: 'Thiếu thông tin người dùng.' });
-      return;
-    }
-    const updated = toggleCommentLike(req.params.id, req.params.commentId, userId);
+  router.post('/posts/:id/comments/:commentId/like', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const updated = await toggleCommentLike(
+      String(req.params.id),
+      String(req.params.commentId),
+      user.userId,
+    );
     if (!updated) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy bình luận.' });
       return;
@@ -250,12 +275,12 @@ export function createCommunityRouter(): express.Router {
     res.json({ ok: true, post: updated });
   });
 
-  router.get('/messages/:channelId', (req, res) => {
+  router.get('/messages/:channelId', async (req, res) => {
     const channelId = decodeURIComponent(req.params.channelId);
-    res.json({ ok: true, messages: listChannelMessages(channelId) });
+    res.json({ ok: true, messages: await listChannelMessages(channelId) });
   });
 
-  router.post('/upload', upload.single('file'), (req, res) => {
+  router.post('/upload', requireAuth, upload.single('file'), (req, res) => {
     if (!req.file) {
       res.status(400).json({ ok: false, message: 'Thiếu file ảnh hoặc video.' });
       return;
@@ -268,83 +293,100 @@ export function createCommunityRouter(): express.Router {
     });
   });
 
-  router.post('/ai-draft', async (req, res) => {
-    const body = (req.body || {}) as {
-      topic?: CommunityPostTopic;
-      projectTitle?: string;
-      niche?: string;
-      complianceScore?: number;
-      subtitlePreset?: string;
-    };
-    const topic: CommunityPostTopic =
-      body.topic && VALID_POST_TOPICS.has(body.topic) ? body.topic : 'showcase';
-
-    const fallbackMap: Record<CommunityPostTopic, { content: string; formulaTip: string }> = {
-      ypp: {
-        content: `Chia sẻ kinh nghiệm giữ điểm an toàn YPP >= 90 cho ${body.projectTitle || 'kênh review Shorts & TikTok'}: luôn tắt audio gốc, bật Khung Editorial và viết lời bình mang góc nhìn phân tích thật. Nhờ vậy video vừa tăng tỷ lệ xem hết vừa tránh bị đánh dấu nội dung lặp lại.`,
-        formulaTip:
-          'Checklist YPP 95+: Tắt 100% âm gốc | Cap cảnh <= 5.5s | Editorial Frame + Huy hiệu phân tích | Bật Synthetic Disclosure.',
-      },
-      script: {
-        content: `Công thức viết hook 3 giây đầu giúp clip giữ người xem cực tốt cho ngách ${body.niche || 'công nghệ'}: mở đầu bằng câu phủ định ngược ("Đừng vội mua trước khi xem hết 10 giây này...") rồi chốt nhanh giá trị ở câu cuối.`,
-        formulaTip:
-          'Hook 2.5s gây tò mò -> Demo điểm đắt giá 5s -> So sánh ưu/nhược thật -> Câu hỏi kích bình luận.',
-      },
-      editing: {
-        content: `Tips dựng phim & làm ấm giọng trên Lumina Studio (${body.subtitlePreset || 'Viral Bold'}): giữ nhạc nền Tech Pulse tầm 14% kết hợp auto-ducking 4x để giọng đọc nổi bật rõ nét cả trên loa điện thoại.`,
-        formulaTip:
-          'Giọng 100% + BGM 14% + Ducking 4x + Chuẩn -14 LUFS + Phụ đề margin vừa tay không che UI.',
-      },
-      showcase: {
-        content: `Vừa hoàn thiện xong dự án "${body.projectTitle || 'Clip Review Mới'}" với điểm YPP ${body.complianceScore ?? 92}/100 hoàn toàn trên Cloud Server! Mọi người xem thử cấu hình đính kèm bên dưới và góp ý thêm cho mình nhé 👇`,
-        formulaTip:
-          'Cấu hình gợi ý: 1-Chạm Server A–Z -> Viral Bold -> Edge Neural / Gemini Voice + Meme & SFX tự động.',
-      },
-      qa: {
-        content: `Mình đang tối ưu quy trình ${body.projectTitle || 'làm video review đa quốc gia'} cho tỷ lệ giữ chân cao hơn — anh em thường chọn nhịp cắt cảnh bao nhiêu giây và giọng đọc nào hợp nhất cho ngách ${body.niche || 'gadget'}? Rất mong được giao lưu kinh nghiệm hoặc call trao đổi nhanh!`,
-        formulaTip:
-          'Gợi ý trao đổi: Nhịp cắt cảnh (4s hay 5.5s) • Độ lớn BGM • Thời lượng hook mở đầu.',
-      },
-    };
-
-    const settings = getSettings();
-    const apiKey = settings.geminiApiKey?.trim();
-    if (!apiKey) {
-      res.json({ ok: true, usedAi: false, ...fallbackMap[topic] });
-      return;
-    }
-
+  router.post('/bots/trigger-post', requireAuth, async (req, res) => {
     try {
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Bạn là một creator kỳ cựu trên cộng đồng Lumina Connect. Hãy viết 1 bài chia sẻ kinh nghiệm ngắn gọn, chân thật bằng tiếng Việt (tối đa 550 ký tự) theo chủ đề "${topic}". ${
-        body.projectTitle
-          ? `Có nhắc khéo tới dự án "${body.projectTitle}" (ngách: ${body.niche || 'review'}, điểm YPP: ${body.complianceScore ?? 90}/100).`
-          : ''
-      } Trả về ĐÚNG 1 JSON hợp lệ gồm 2 trường: {"content": "...", "formulaTip": "1 dòng tóm tắt công thức ngắn <= 140 ký tự"}. Không dùng markdown code fence.`;
-
-      const out = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: prompt,
-      });
-      const textOut = (out.output_text || '').trim();
-      const jsonMatch = textOut.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]) as { content?: string; formulaTip?: string };
-        if (parsed.content?.trim()) {
-          res.json({
-            ok: true,
-            usedAi: true,
-            content: parsed.content.trim(),
-            formulaTip: parsed.formulaTip?.trim() || fallbackMap[topic].formulaTip,
-          });
-          return;
-        }
+      const user = (await getRequestAuthUser(req))!;
+      if (process.env.NODE_ENV === 'production' && user.plan !== 'admin') {
+        res.status(403).json({ ok: false, message: 'Chỉ quản trị viên mới có quyền kích hoạt thủ công.' });
+        return;
       }
-      res.json({ ok: true, usedAi: false, ...fallbackMap[topic] });
-    } catch {
-      res.json({ ok: true, usedAi: false, ...fallbackMap[topic] });
+      const post = await triggerHourlyBotPost();
+      res.json({ ok: true, post });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
   });
+
+  router.post(
+    '/ai-draft',
+    requireAuth,
+    requireQuota({ aiCredits: 1, aiPosts: 1 }),
+    async (req, res) => {
+      const body = (req.body || {}) as {
+        topic?: CommunityPostTopic;
+        projectTitle?: string;
+        niche?: string;
+        complianceScore?: number;
+        subtitlePreset?: string;
+      };
+      const topic: CommunityPostTopic =
+        body.topic && VALID_POST_TOPICS.has(body.topic) ? body.topic : 'showcase';
+
+      const fallbackMap: Record<CommunityPostTopic, { content: string; formulaTip: string }> = {
+        ypp: {
+          content: `Chia sẻ kinh nghiệm giữ điểm an toàn YPP >= 90 cho ${body.projectTitle || 'kênh review Shorts & TikTok'}: luôn tắt audio gốc, bật Khung Editorial và viết lời bình mang góc nhìn phân tích thật. Nhờ vậy video vừa tăng tỷ lệ xem hết vừa tránh bị đánh dấu nội dung lặp lại.`,
+          formulaTip:
+            'Checklist YPP 95+: Tắt 100% âm gốc | Cap cảnh <= 5.5s | Editorial Frame + Huy hiệu phân tích | Bật Synthetic Disclosure.',
+        },
+        script: {
+          content: `Công thức viết hook 3 giây đầu giúp clip giữ người xem cực tốt cho ngách ${body.niche || 'công nghệ'}: mở đầu bằng câu phủ định ngược ("Đừng vội mua trước khi xem hết 10 giây này...") rồi chốt nhanh giá trị ở câu cuối.`,
+          formulaTip:
+            'Hook 2.5s gây tò mò -> Demo điểm đắt giá 5s -> So sánh ưu/nhược thật -> Câu hỏi kích bình luận.',
+        },
+        editing: {
+          content: `Tips dựng phim & làm ấm giọng trên Lumina Studio (${body.subtitlePreset || 'Viral Bold'}): giữ nhạc nền Tech Pulse tầm 14% kết hợp auto-ducking 4x để giọng đọc nổi bật rõ nét cả trên loa điện thoại.`,
+          formulaTip:
+            'Giọng 100% + BGM 14% + Ducking 4x + Chuẩn -14 LUFS + Phụ đề margin vừa tay không che UI.',
+        },
+        showcase: {
+          content: `Vừa hoàn thiện xong dự án "${body.projectTitle || 'Clip Review Mới'}" với điểm YPP ${body.complianceScore ?? 92}/100 hoàn toàn trên Cloud Server! Mọi người xem thử cấu hình đính kèm bên dưới và góp ý thêm cho mình nhé 👇`,
+          formulaTip:
+            'Cấu hình gợi ý: 1-Chạm Server A–Z -> Viral Bold -> Edge Neural / AI Lumina Voice + Meme & SFX tự động.',
+        },
+        qa: {
+          content: `Mình đang tối ưu quy trình ${body.projectTitle || 'làm video review đa quốc gia'} cho tỷ lệ giữ chân cao hơn — anh em thường chọn nhịp cắt cảnh bao nhiêu giây và giọng đọc nào hợp nhất cho ngách ${body.niche || 'gadget'}? Rất mong được giao lưu kinh nghiệm hoặc call trao đổi nhanh!`,
+          formulaTip:
+            'Gợi ý trao đổi: Nhịp cắt cảnh (4s hay 5.5s) • Độ lớn BGM • Thời lượng hook mở đầu.',
+        },
+      };
+
+      const settings = getSettings();
+      const apiKey = settings.geminiApiKey?.trim();
+      if (!apiKey) {
+        res.json({ ok: true, usedAi: false, ...fallbackMap[topic] });
+        return;
+      }
+
+      try {
+        const prompt = `Bạn là một creator kỳ cựu trên cộng đồng Lumina Connect. Hãy viết 1 bài chia sẻ kinh nghiệm ngắn gọn, chân thật bằng tiếng Việt (tối đa 550 ký tự) theo chủ đề "${topic}". ${
+          body.projectTitle
+            ? `Có nhắc khéo tới dự án "${body.projectTitle}" (ngách: ${body.niche || 'review'}, điểm YPP: ${body.complianceScore ?? 90}/100).`
+            : ''
+        } Trả về ĐÚNG 1 JSON hợp lệ gồm 2 trường: {"content": "...", "formulaTip": "1 dòng tóm tắt công thức ngắn <= 140 ký tự"}. Không dùng markdown code fence.`;
+
+        const out = await createInteractionWithFallback(apiKey, GEMINI_FAST_TEXT_CHAIN, {
+          input: prompt,
+        });
+        const textOut = (out.output_text || '').trim();
+        const jsonMatch = textOut.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]) as { content?: string; formulaTip?: string };
+          if (parsed.content?.trim()) {
+            res.json({
+              ok: true,
+              usedAi: true,
+              content: parsed.content.trim(),
+              formulaTip: parsed.formulaTip?.trim() || fallbackMap[topic].formulaTip,
+            });
+            return;
+          }
+        }
+        res.json({ ok: true, usedAi: false, ...fallbackMap[topic] });
+      } catch {
+        res.json({ ok: true, usedAi: false, ...fallbackMap[topic] });
+      }
+    },
+  );
 
   return router;
 }

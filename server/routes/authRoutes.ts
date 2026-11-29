@@ -8,12 +8,15 @@ import {
   deleteAuthUser,
   ensureAuthDirectories,
   extractTokenFromRequest,
+  getRequestAuthUser,
   getUserByToken,
   loginUser,
   registerUser,
+  requireAuth,
   revokeSession,
   updateAuthUser,
 } from '../services/authService.js';
+import { getUserQuotaSnapshot } from '../services/quotaService.js';
 import { toMediaUrl } from '../store.js';
 
 const avatarStorage = multer.diskStorage({
@@ -56,96 +59,93 @@ function clearSessionCookie(res: express.Response): void {
 export function createAuthRouter(): express.Router {
   const router = express.Router();
 
-  router.post('/register', (req, res) => {
+  router.post('/register', async (req, res) => {
     try {
-      const { user, token } = registerUser(req.body || {});
+      const { user, token } = await registerUser(req.body || {});
+      const quota = await getUserQuotaSnapshot(user);
       setSessionCookie(res, token);
-      res.json({ ok: true, user, token });
+      res.json({ ok: true, user, token, quota });
     } catch (err) {
       res.status(400).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  router.post('/login', (req, res) => {
+  router.post('/login', async (req, res) => {
     try {
       const body = (req.body || {}) as { identifier?: string; password?: string };
-      const { user, token } = loginUser(body.identifier || '', body.password || '');
+      const { user, token } = await loginUser(body.identifier || '', body.password || '');
+      const quota = await getUserQuotaSnapshot(user);
       setSessionCookie(res, token);
-      res.json({ ok: true, user, token });
+      res.json({ ok: true, user, token, quota });
     } catch (err) {
       res.status(401).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  router.post('/guest', (req, res) => {
+  router.post('/guest', async (req, res) => {
     try {
       const body = (req.body || {}) as { displayName?: string };
-      const { user, token } = createGuestUser(body.displayName);
+      const { user, token } = await createGuestUser(body.displayName);
+      const quota = await getUserQuotaSnapshot(user);
       setSessionCookie(res, token);
-      res.json({ ok: true, user, token });
+      res.json({ ok: true, user, token, quota });
     } catch (err) {
       res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  router.post('/logout', (req, res) => {
+  router.post('/logout', async (req, res) => {
     const token = extractTokenFromRequest(req);
-    revokeSession(token);
+    await revokeSession(token);
     clearSessionCookie(res);
     res.json({ ok: true });
   });
 
-  router.get('/me', (req, res) => {
+  router.get('/me', async (req, res) => {
     const token = extractTokenFromRequest(req);
-    const user = getUserByToken(token);
+    const user = await getUserByToken(token);
     if (!user) {
-      res.status(401).json({ ok: false, user: null, message: 'Chưa đăng nhập.' });
+      res.json({ ok: true, authenticated: false, user: null, quota: null });
       return;
     }
-    res.json({ ok: true, user });
+    const quota = await getUserQuotaSnapshot(user);
+    res.json({ ok: true, authenticated: true, user, quota });
   });
 
-  router.patch('/me', (req, res) => {
-    const token = extractTokenFromRequest(req);
-    const current = getUserByToken(token);
-    if (!current) {
-      res.status(401).json({ ok: false, message: 'Vui lòng đăng nhập trước khi cập nhật hồ sơ.' });
-      return;
-    }
-    const updated = updateAuthUser(current.userId, req.body || {});
+  router.get('/quota', requireAuth, async (req, res) => {
+    const user = (await getRequestAuthUser(req))!;
+    const quota = await getUserQuotaSnapshot(user);
+    res.json({ ok: true, quota });
+  });
+
+  router.patch('/me', requireAuth, async (req, res) => {
+    const current = (await getRequestAuthUser(req))!;
+    const updated = await updateAuthUser(current.userId, req.body || {});
     if (!updated) {
       res.status(404).json({ ok: false, message: 'Không tìm thấy tài khoản.' });
       return;
     }
-    res.json({ ok: true, user: updated });
+    const quota = await getUserQuotaSnapshot(updated);
+    res.json({ ok: true, user: updated, quota });
   });
 
-  router.delete('/me', (req, res) => {
-    const token = extractTokenFromRequest(req);
-    const current = getUserByToken(token);
-    if (!current) {
-      res.status(401).json({ ok: false, message: 'Chưa đăng nhập.' });
-      return;
-    }
-    deleteAuthUser(current.userId);
+  router.delete('/me', requireAuth, async (req, res) => {
+    const current = (await getRequestAuthUser(req))!;
+    await deleteAuthUser(current.userId);
     clearSessionCookie(res);
     res.json({ ok: true });
   });
 
-  router.post('/avatar', uploadAvatar.single('avatar'), (req, res) => {
-    const token = extractTokenFromRequest(req);
-    const current = getUserByToken(token);
-    if (!current) {
-      res.status(401).json({ ok: false, message: 'Vui lòng đăng nhập để đổi ảnh đại diện.' });
-      return;
-    }
+  router.post('/avatar', requireAuth, uploadAvatar.single('avatar'), async (req, res) => {
+    const current = (await getRequestAuthUser(req))!;
     if (!req.file) {
       res.status(400).json({ ok: false, message: 'Thiếu file ảnh đại diện.' });
       return;
     }
     const avatarUrl = `${toMediaUrl(req.file.path)}?t=${Date.now()}`;
-    const updated = updateAuthUser(current.userId, { avatarUrl });
-    res.json({ ok: true, avatarUrl, user: updated });
+    const updated = await updateAuthUser(current.userId, { avatarUrl });
+    const quota = updated ? await getUserQuotaSnapshot(updated) : null;
+    res.json({ ok: true, avatarUrl, user: updated, quota });
   });
 
   return router;

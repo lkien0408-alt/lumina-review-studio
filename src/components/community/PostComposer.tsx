@@ -90,7 +90,7 @@ export function PostComposer() {
       setFormulaTip(res.formulaTip);
       setShowFormulaBox(true);
       notify(
-        res.usedAi ? 'Gemini AI đã soạn gợi ý bài chia sẻ cho bạn!' : 'Đã tạo mẫu bài chia sẻ chuẩn Studio!',
+        res.usedAi ? 'AI Lumina đã soạn gợi ý bài chia sẻ cho bạn!' : 'Đã tạo mẫu bài chia sẻ chuẩn Studio!',
         'success',
       );
     } catch (err) {

@@ -25,6 +25,7 @@ export function CallOverlay() {
   const {
     incomingCall,
     activeCall,
+    callConnectionState,
     localCallStream,
     remoteCallStream,
     acceptIncomingCall,
@@ -147,9 +148,9 @@ export function CallOverlay() {
                   <div className="text-[11px] text-white/70 tabular-nums">
                     {activeCall.status === 'ringing'
                       ? 'Đang đổ chuông...'
-                      : activeCall.status === 'connecting'
-                        ? 'Đang kết nối WebRTC...'
-                        : `Đang kết nối • ${formatDuration(elapsedSec)}`}
+                      : activeCall.status === 'connecting' || callConnectionState === 'connecting'
+                        ? 'Đang kết nối cuộc gọi HD...'
+                        : `Đang kết nối HD • ${formatDuration(elapsedSec)}`}
                   </div>
                 </div>
               </div>

@@ -16,6 +16,13 @@ import {
   Square,
 } from 'lucide-react';
 import { api, formatSec } from '../lib/api';
+import {
+  getCachedPreviewUrl,
+  preloadPreviewAudio,
+  setCachedPreviewUrl,
+  syncVoicePreviewManifest,
+  voicePreviewKey,
+} from '../lib/voicePreviewCache';
 import { useStudio } from '../context/StudioContext';
 import { AppleAudioRow } from './AppleAudioRow';
 import {
@@ -73,6 +80,25 @@ export function VoiceStep() {
     api.listVoices().then((r) => setVoices(r.voices)).catch(() => {});
     api.listBgmPresets().then((r) => setBgmPresets(r.presets)).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    syncVoicePreviewManifest(outputLanguage, engine, voiceId).catch(() => {});
+    const refreshTimer = window.setTimeout(() => {
+      if (active) {
+        syncVoicePreviewManifest(outputLanguage, engine, voiceId).catch(() => {});
+      }
+    }, 10000);
+    return () => {
+      active = false;
+      window.clearTimeout(refreshTimer);
+    };
+  }, [outputLanguage]);
+
+  useEffect(() => {
+    const url = getCachedPreviewUrl(voicePreviewKey(engine, voiceId, outputLanguage));
+    if (url) preloadPreviewAudio(url);
+  }, [engine, voiceId, outputLanguage]);
 
   const filteredVoices = voices.filter(
     (v) =>
@@ -173,6 +199,20 @@ export function VoiceStep() {
       togglePlayAudio(previewKey, '');
       return;
     }
+
+    const canUseDefaultCache =
+      !customPreviewText.trim() &&
+      rate === '+0%' &&
+      pitch === '+0Hz' &&
+      !stylePrompt.trim();
+    const cacheKey = voicePreviewKey(v.engine, v.id, outputLanguage);
+    const cachedUrl = canUseDefaultCache ? getCachedPreviewUrl(cacheKey) : undefined;
+    if (cachedUrl) {
+      setPreviewNotice(null);
+      togglePlayAudio(previewKey, cachedUrl);
+      return;
+    }
+
     setAuditioningId(v.id);
     setPreviewNotice(null);
     try {
@@ -186,6 +226,9 @@ export function VoiceStep() {
         customText: customPreviewText.trim() || undefined,
       });
       if (res.notice) setPreviewNotice(res.notice);
+      if (canUseDefaultCache && res.engineUsed === v.engine) {
+        setCachedPreviewUrl(cacheKey, res.audioUrl);
+      }
       togglePlayAudio(previewKey, res.audioUrl);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Không phát được bản nghe thử giọng đọc', 'error');
@@ -245,8 +288,8 @@ export function VoiceStep() {
               options={[
                 {
                   id: 'gemini',
-                  label: 'Gemini 3.8 TTS',
-                  sub: hasGeminiKey ? 'Cảm xúc tự nhiên nhất' : 'Cần Gemini Key',
+                  label: 'AI Lumina Voice',
+                  sub: hasGeminiKey ? 'Cảm xúc tự nhiên nhất' : 'Sẵn sàng trên hệ thống',
                 },
                 {
                   id: 'edge',
@@ -618,14 +661,14 @@ export function VoiceStep() {
               onClick={handleLyriaGenerate}
               disabled={generatingLyria || !hasGeminiKey}
               className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5"
-              title={!hasGeminiKey ? 'Cần Gemini API Key' : ''}
+              title={!hasGeminiKey ? 'Hệ thống AI Lumina đang tạm bảo trì' : ''}
             >
               {generatingLyria ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Sparkles className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
               )}
-              Tạo Nhạc Lyria 3.5
+              Tạo Nhạc AI Lumina
             </button>
             <label className="apple-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5 cursor-pointer">
               <Upload className="w-3.5 h-3.5" />

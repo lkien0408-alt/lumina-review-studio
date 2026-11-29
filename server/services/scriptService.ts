@@ -17,6 +17,11 @@ import type {
   ViralTitleVariant,
 } from '../types.js';
 import { applyComplianceAutoFix, evaluateCompliance } from './complianceService.js';
+import {
+  createInteractionWithFallback,
+  GEMINI_FAST_TEXT_CHAIN,
+  GEMINI_STUDIO_VIDEO_CHAIN,
+} from './geminiClient.js';
 
 export const LANGUAGE_META: Record<
   OutputLanguage,
@@ -429,28 +434,9 @@ export async function generateReviewScript(
     };
   }
 
-  const ai = new GoogleGenAI({ apiKey });
   const sourcePath = project.sourcePath;
   if (!fs.existsSync(sourcePath)) {
     throw new Error('Không tìm thấy file video nguồn trên server.');
-  }
-
-  const uploaded = await ai.files.upload({
-    file: sourcePath,
-    config: { mimeType: 'video/mp4' },
-  });
-
-  let fileState = uploaded;
-  const startWait = Date.now();
-  while (fileState.state === 'PROCESSING') {
-    if (Date.now() - startWait > 120_000) {
-      throw new Error('Quá thời gian xử lý video trên Gemini Files API.');
-    }
-    await new Promise((r) => setTimeout(r, 3000));
-    fileState = await ai.files.get({ name: fileState.name || '' });
-  }
-  if (fileState.state === 'FAILED') {
-    throw new Error('Gemini Files API không xử lý được file video này.');
   }
 
   const duration = Math.max(8, project.mediaInfo.duration || 18);
@@ -484,73 +470,118 @@ export async function generateReviewScript(
     .filter(Boolean)
     .join('\n');
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: [
-      {
-        type: 'video',
-        uri: fileState.uri || '',
-        mime_type: fileState.mimeType || 'video/mp4',
-      },
-      {
+  const ai = new GoogleGenAI({ apiKey });
+  let uploadedFileName = '';
+  try {
+    const uploaded = await ai.files.upload({
+      file: sourcePath,
+      config: { mimeType: 'video/mp4' },
+    });
+    uploadedFileName = uploaded.name || '';
+
+    let fileState = uploaded;
+    const startWait = Date.now();
+    while (fileState.state === 'PROCESSING') {
+      if (Date.now() - startWait > 120_000) {
+        throw new Error('Quá thời gian xử lý video trên AI Lumina.');
+      }
+      await new Promise((r) => setTimeout(r, 2500));
+      fileState = await ai.files.get({ name: fileState.name || '' });
+    }
+    if (fileState.state === 'FAILED') {
+      throw new Error('AI Lumina không xử lý được file video này.');
+    }
+
+    const interaction = await createInteractionWithFallback(apiKey, GEMINI_STUDIO_VIDEO_CHAIN, {
+      input: [
+        {
+          type: 'user_input',
+          content: [
+            {
+              type: 'video',
+              uri: fileState.uri || '',
+              mime_type: fileState.mimeType || 'video/mp4',
+            },
+            {
+              type: 'text',
+              text: prompt,
+            },
+          ],
+        },
+      ],
+      response_format: {
         type: 'text',
-        text: prompt,
+        mime_type: 'application/json',
+        schema: SCRIPT_SCHEMA,
       },
-    ],
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: SCRIPT_SCHEMA,
-    },
-  });
+    });
 
-  const rawText = interaction.output_text || '';
-  if (!rawText) {
-    throw new Error('Gemini không trả về nội dung kịch bản.');
+    const rawText = interaction.output_text || '';
+    if (!rawText) {
+      throw new Error('AI Lumina không trả về nội dung kịch bản.');
+    }
+
+    const parsed = JSON.parse(rawText) as {
+      detectedChineseContext?: string;
+      projectTitle?: string;
+      viralHook?: string;
+      pinnedComment?: string;
+      thumbnailText?: string;
+      viralTitleVariants?: ViralTitleVariant[];
+      scenes?: Array<Partial<SceneItem>>;
+      seo?: Partial<SeoMetadata>;
+    };
+
+    const scenes = sanitizeScenes(parsed.scenes || [], duration, clipCap, autoMemes);
+    if (scenes.length === 0) {
+      throw new Error('AI Lumina trả về danh sách phân cảnh rỗng.');
+    }
+
+    const seo: SeoMetadata = {
+      youtubeTitle: parsed.seo?.youtubeTitle || parsed.projectTitle || project.title,
+      youtubeDescription:
+        parsed.seo?.youtubeDescription ||
+        `${parsed.viralHook || parsed.projectTitle || project.title}\n\nIndependent review & breakdown.`,
+      youtubeTags: parsed.seo?.youtubeTags || ['review', options.niche, 'viral'],
+      tiktokCaption: parsed.seo?.tiktokCaption || parsed.viralHook || parsed.projectTitle || project.title,
+      tiktokHashtags: parsed.seo?.tiktokHashtags || ['#review', '#viral', '#fyp'],
+      detectedChineseContext: parsed.detectedChineseContext || '',
+      viralHook: parsed.viralHook,
+      viralTitleVariants: parsed.viralTitleVariants || [],
+      pinnedComment: parsed.pinnedComment,
+      thumbnailText: parsed.thumbnailText,
+    };
+
+    return {
+      projectTitle: parsed.projectTitle || project.title,
+      scenes,
+      seo,
+      usedAi: true,
+      modelUsed: interaction.modelUsed,
+    };
+  } catch (err) {
+    console.warn(
+      '[Gemini Script Fallback]',
+      err instanceof Error ? err.message : String(err),
+    );
+    const fb = buildEditorialFallbackScript(
+      project,
+      options.niche,
+      options.tone,
+      options.targetFormat,
+      lang,
+      autoMemes,
+    );
+    return {
+      ...fb,
+      usedAi: false,
+      modelUsed: 'editorial-engine',
+    };
+  } finally {
+    if (uploadedFileName) {
+      ai.files.delete({ name: uploadedFileName }).catch(() => {});
+    }
   }
-
-  const parsed = JSON.parse(rawText) as {
-    detectedChineseContext?: string;
-    projectTitle?: string;
-    viralHook?: string;
-    pinnedComment?: string;
-    thumbnailText?: string;
-    viralTitleVariants?: ViralTitleVariant[];
-    scenes?: Array<Partial<SceneItem>>;
-    seo?: Partial<SeoMetadata>;
-  };
-
-  const scenes = sanitizeScenes(parsed.scenes || [], duration, clipCap, autoMemes);
-  if (scenes.length === 0) {
-    throw new Error('Gemini trả về danh sách phân cảnh rỗng.');
-  }
-
-  const seo: SeoMetadata = {
-    youtubeTitle: parsed.seo?.youtubeTitle || parsed.projectTitle || project.title,
-    youtubeDescription:
-      parsed.seo?.youtubeDescription ||
-      `${parsed.viralHook || parsed.projectTitle || project.title}\n\nIndependent review & breakdown.`,
-    youtubeTags: parsed.seo?.youtubeTags || ['review', options.niche, 'viral'],
-    tiktokCaption: parsed.seo?.tiktokCaption || parsed.viralHook || parsed.projectTitle || project.title,
-    tiktokHashtags: parsed.seo?.tiktokHashtags || ['#review', '#viral', '#fyp'],
-    detectedChineseContext: parsed.detectedChineseContext || '',
-    viralHook: parsed.viralHook,
-    viralTitleVariants: parsed.viralTitleVariants || [],
-    pinnedComment: parsed.pinnedComment,
-    thumbnailText: parsed.thumbnailText,
-  };
-
-  if (fileState.name) {
-    ai.files.delete({ name: fileState.name }).catch(() => {});
-  }
-
-  return {
-    projectTitle: parsed.projectTitle || project.title,
-    scenes,
-    seo,
-    usedAi: true,
-    modelUsed: 'gemini-4-hydrogen',
-  };
 }
 
 export async function generateViralSeoForProject(project: Project): Promise<SeoMetadata> {
@@ -559,19 +590,20 @@ export async function generateViralSeoForProject(project: Project): Promise<SeoM
   const lang = project.outputLanguage || 'vi-VN';
   const langMeta = LANGUAGE_META[lang] || LANGUAGE_META['vi-VN'];
 
-  if (!apiKey) {
-    const fb = buildEditorialFallbackScript(
+  const seoFallback = () =>
+    buildEditorialFallbackScript(
       project,
       project.niche,
       project.tone,
       project.targetFormat,
       lang,
       true,
-    );
-    return fb.seo;
+    ).seo;
+
+  if (!apiKey) {
+    return seoFallback();
   }
 
-  const ai = new GoogleGenAI({ apiKey });
   const scriptSummary = project.scenes
     .map((s, i) => `#${i + 1} (${s.overlayHeadline}): ${s.narration}`)
     .join('\n');
@@ -613,26 +645,25 @@ export async function generateViralSeoForProject(project: Project): Promise<SeoM
     ],
   };
 
-  const out = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: [
-      {
+  try {
+    const out = await createInteractionWithFallback(apiKey, GEMINI_FAST_TEXT_CHAIN, {
+      input: `Generate viral YouTube + TikTok SEO metadata in **${langMeta.nativeName} (${lang})** for this review video:\nTitle: ${project.title}\nNiche: ${NICHE_LABELS[project.niche]}\nScript:\n${scriptSummary}\n\nProvide 3 high-CTR viralTitleVariants with style and score (85-99), viralHook, pinnedComment to boost engagement, short thumbnailText (2-4 words), YouTube description with chapter timestamps, tags, and TikTok caption + hashtags.`,
+      response_format: {
         type: 'text',
-        text: `Generate viral YouTube + TikTok SEO metadata in **${langMeta.nativeName} (${lang})** for this review video:\nTitle: ${project.title}\nNiche: ${NICHE_LABELS[project.niche]}\nScript:\n${scriptSummary}\n\nProvide 3 high-CTR viralTitleVariants with style and score (85-99), viralHook, pinnedComment to boost engagement, short thumbnailText (2-4 words), YouTube description with chapter timestamps, tags, and TikTok caption + hashtags.`,
+        mime_type: 'application/json',
+        schema: seoSchema,
       },
-    ],
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: seoSchema,
-    },
-  });
+    });
 
-  const parsed = JSON.parse(out.output_text || '{}') as Partial<SeoMetadata>;
-  return {
-    ...project.seo,
-    ...parsed,
-  };
+    const parsed = JSON.parse(out.output_text || '{}') as Partial<SeoMetadata>;
+    return {
+      ...project.seo,
+      ...parsed,
+    };
+  } catch (err) {
+    console.warn('[Gemini SEO Fallback]', err instanceof Error ? err.message : String(err));
+    return seoFallback();
+  }
 }
 
 export async function humanizeNarrationLine(
@@ -642,25 +673,26 @@ export async function humanizeNarrationLine(
 ): Promise<string> {
   const settings = getSettings();
   const apiKey = settings.geminiApiKey?.trim();
-  if (!apiKey) {
-    return text
+  const heuristicRewrite = () =>
+    text
       .replace(/tuy nhiên,/gi, 'cơ mà nói thật là,')
       .replace(/rất tuyệt vời/gi, 'đỉnh thực sự')
       .replace(/chúng ta có thể thấy/gi, 'anh em nhìn kỹ là thấy ngay');
+
+  if (!apiKey) {
+    return heuristicRewrite();
   }
 
   const langMeta = LANGUAGE_META[lang] || LANGUAGE_META['vi-VN'];
-  const ai = new GoogleGenAI({ apiKey });
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: [
-      {
-        type: 'text',
-        text: `Rewrite this review line in natural, spoken, expressive **${langMeta.nativeName}** so it sounds 100% like an authentic human creator (never stiff AI or literal translation). Tone: ${TONE_LABELS[tone]}. Return only the rewritten sentence.\n\nOriginal: ${text}`,
-      },
-    ],
-  });
-  return (interaction.output_text || text).trim().replace(/^["']|["']$/g, '');
+  try {
+    const interaction = await createInteractionWithFallback(apiKey, GEMINI_FAST_TEXT_CHAIN, {
+      input: `Rewrite this review line in natural, spoken, expressive **${langMeta.nativeName}** so it sounds 100% like an authentic human creator (never stiff AI or literal translation). Tone: ${TONE_LABELS[tone]}. Return only the rewritten sentence.\n\nOriginal: ${text}`,
+    });
+    return (interaction.output_text || text).trim().replace(/^["']|["']$/g, '');
+  } catch (err) {
+    console.warn('[Gemini Humanize Fallback]', err instanceof Error ? err.message : String(err));
+    return heuristicRewrite();
+  }
 }
 
 const AI_OPTIMIZE_SCHEMA = {
@@ -786,7 +818,7 @@ export async function optimizeProjectWithAi(project: Project): Promise<{
   const langMeta = LANGUAGE_META[lang] || LANGUAGE_META['vi-VN'];
   const maxDur = Math.max(8, working.mediaInfo.duration || 18);
 
-  if (!apiKey) {
+  const buildHeuristicOptimize = (): { project: Project; report: AiOptimizationReport } => {
     const balancedEmotions: EmotionType[] = ['curious', 'excited', 'warm', 'critical', 'reflective'];
     const sfxRotation: MemeSfxId[] = ['whoosh', 'none', 'ding', 'none', 'pop'];
     const upgradedScenes = working.scenes.map((sc, idx) => {
@@ -796,7 +828,6 @@ export async function optimizeProjectWithAi(project: Project): Promise<{
       if (idx === 0 && lang === 'vi-VN' && !narration.match(/^(khoan|đừng|90%|nhìn|sự thật)/i)) {
         narration = `Khoan vội lướt qua! ${narration.charAt(0).toLowerCase()}${narration.slice(1)}`;
       }
-      // Keep memes spaced cleanly so SFX never cluster consecutively
       const keepMeme = idx === 0 || idx === 2 || idx === working.scenes.length - 1;
       return {
         ...sc,
@@ -845,30 +876,29 @@ export async function optimizeProjectWithAi(project: Project): Promise<{
     });
 
     const scoreAfter = evaluateCompliance(nextProject).score;
-    const improvements = [
-      'Cắt gọn mọi phân đoạn video gốc xuống tối đa <= 4.8s để an toàn tuyệt đối trước Reused Content.',
-      'Tối ưu Hook 2.5 giây đầu giữ chân người xem và cân bằng cảm xúc theo nhịp cao trào.',
-      'Giãn nhịp chèn Meme & hiệu ứng SFX có chọn lọc (không dồn dập gây nhiễu giọng đọc).',
-      'Hoàn thiện 3 biến thể tiêu đề CTR cao, bình luận ghim tương tác & khóa âm thanh gốc 0%.',
-    ];
-
     return {
       project: nextProject,
       report: {
-        improvements,
+        improvements: [
+          'Cắt gọn mọi phân đoạn video gốc xuống tối đa <= 4.8s để an toàn tuyệt đối trước Reused Content.',
+          'Tối ưu Hook 2.5 giây đầu giữ chân người xem và cân bằng cảm xúc theo nhịp cao trào.',
+          'Giãn nhịp chèn Meme & hiệu ứng SFX có chọn lọc (không dồn dập gây nhiễu giọng đọc).',
+          'Hoàn thiện 3 biến thể tiêu đề CTR cao, bình luận ghim tương tác & khóa âm thanh gốc 0%.',
+        ],
         scoreBefore,
         scoreAfter,
         retentionBoostPct: 18,
         usedAi: false,
         modelUsed: 'editorial-self-optimizer',
-        summary:
-          'Đã tối ưu cấu trúc kịch bản, nhịp cắt <= 4.8s và SEO Viral. Nhập Gemini API Key để kích hoạt Gemini 4 xem video thật & nâng cấp sâu hơn nữa.',
+        summary: 'Đã tối ưu cấu trúc kịch bản, nhịp cắt <= 4.8s và SEO Viral.',
       },
     };
+  };
+
+  if (!apiKey) {
+    return buildHeuristicOptimize();
   }
 
-  // Real Gemini 4 self-critique & retention optimization
-  const ai = new GoogleGenAI({ apiKey });
   const currentSnapshot = {
     title: working.title,
     language: langMeta.nativeName,
@@ -890,82 +920,81 @@ export async function optimizeProjectWithAi(project: Project): Promise<{
     seo: working.seo,
   };
 
-  const out = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: [
-      {
+  try {
+    const out = await createInteractionWithFallback(apiKey, GEMINI_FAST_TEXT_CHAIN, {
+      input: [
+        `You are an elite YouTube & TikTok viral retention strategist writing in **${langMeta.nativeName} (${lang})**.`,
+        `AUDIT and UPGRADE the following review project so it maximizes 3-second hook retention, sounds 100% natural spoken human voice, passes YPP Reused Content checks effortlessly (every segment clipEnd - clipStart <= 4.8s within [0, ${maxDur.toFixed(1)}]), spaces out 2-3 clean meme reactions + SFX without overlapping consecutive scenes, and provides 3 magnetic A/B/C viralTitleVariants + pinnedComment + thumbnailText.`,
+        '',
+        'Write `summary` and `improvements` in clear, concise **Vietnamese** explaining exactly what was improved, while ALL video content fields (`projectTitle`, `scenes[].narration`, `scenes[].overlayHeadline`, `seo`, `viralHook`, `viralTitleVariants`, `pinnedComment`, `thumbnailText`) MUST be in **' + langMeta.nativeName + ' (' + lang + ')**.',
+        '',
+        `Current Project JSON:\n${JSON.stringify(currentSnapshot, null, 2)}`,
+      ].join('\n'),
+      response_format: {
         type: 'text',
-        text: [
-          `You are an elite YouTube & TikTok viral retention strategist writing in **${langMeta.nativeName} (${lang})**.`,
-          `AUDIT and UPGRADE the following review project so it maximizes 3-second hook retention, sounds 100% natural spoken human voice, passes YPP Reused Content checks effortlessly (every segment clipEnd - clipStart <= 4.8s within [0, ${maxDur.toFixed(1)}]), spaces out 2-3 clean meme reactions + SFX without overlapping consecutive scenes, and provides 3 magnetic A/B/C viralTitleVariants + pinnedComment + thumbnailText.`,
-          '',
-          'Write `summary` and `improvements` in clear, concise **Vietnamese** explaining exactly what was improved, while ALL video content fields (`projectTitle`, `scenes[].narration`, `scenes[].overlayHeadline`, `seo`, `viralHook`, `viralTitleVariants`, `pinnedComment`, `thumbnailText`) MUST be in **' + langMeta.nativeName + ' (' + lang + ')**.',
-          '',
-          `Current Project JSON:\n${JSON.stringify(currentSnapshot, null, 2)}`,
-        ].join('\n'),
+        mime_type: 'application/json',
+        schema: AI_OPTIMIZE_SCHEMA,
       },
-    ],
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: AI_OPTIMIZE_SCHEMA,
-    },
-  });
+    });
 
-  const parsed = JSON.parse(out.output_text || '{}') as {
-    summary?: string;
-    retentionBoostPct?: number;
-    improvements?: string[];
-    projectTitle?: string;
-    viralHook?: string;
-    pinnedComment?: string;
-    thumbnailText?: string;
-    viralTitleVariants?: ViralTitleVariant[];
-    scenes?: Array<Partial<SceneItem>>;
-    seo?: Partial<SeoMetadata>;
-  };
+    const parsed = JSON.parse(out.output_text || '{}') as {
+      summary?: string;
+      retentionBoostPct?: number;
+      improvements?: string[];
+      projectTitle?: string;
+      viralHook?: string;
+      pinnedComment?: string;
+      thumbnailText?: string;
+      viralTitleVariants?: ViralTitleVariant[];
+      scenes?: Array<Partial<SceneItem>>;
+      seo?: Partial<SeoMetadata>;
+    };
 
-  const upgradedScenes = sanitizeScenes(parsed.scenes || working.scenes, maxDur, 4.8, true);
-  const nextProject = applyComplianceAutoFix({
-    ...working,
-    title: parsed.projectTitle || working.title,
-    scenes: upgradedScenes.length > 0 ? upgradedScenes : working.scenes,
-    seo: {
-      ...working.seo,
-      youtubeTitle: parsed.seo?.youtubeTitle || parsed.projectTitle || working.seo.youtubeTitle,
-      youtubeDescription: parsed.seo?.youtubeDescription || working.seo.youtubeDescription,
-      youtubeTags: parsed.seo?.youtubeTags?.length ? parsed.seo.youtubeTags : working.seo.youtubeTags,
-      tiktokCaption: parsed.seo?.tiktokCaption || working.seo.tiktokCaption,
-      tiktokHashtags: parsed.seo?.tiktokHashtags?.length
-        ? parsed.seo.tiktokHashtags
-        : working.seo.tiktokHashtags,
-      viralHook: parsed.viralHook || working.seo.viralHook,
-      pinnedComment: parsed.pinnedComment || working.seo.pinnedComment,
-      thumbnailText: parsed.thumbnailText || working.seo.thumbnailText,
-      viralTitleVariants: parsed.viralTitleVariants?.length
-        ? parsed.viralTitleVariants
-        : working.seo.viralTitleVariants,
-    },
-  });
+    const upgradedScenes = sanitizeScenes(parsed.scenes || working.scenes, maxDur, 4.8, true);
+    const nextProject = applyComplianceAutoFix({
+      ...working,
+      title: parsed.projectTitle || working.title,
+      scenes: upgradedScenes.length > 0 ? upgradedScenes : working.scenes,
+      seo: {
+        ...working.seo,
+        youtubeTitle: parsed.seo?.youtubeTitle || parsed.projectTitle || working.seo.youtubeTitle,
+        youtubeDescription: parsed.seo?.youtubeDescription || working.seo.youtubeDescription,
+        youtubeTags: parsed.seo?.youtubeTags?.length ? parsed.seo.youtubeTags : working.seo.youtubeTags,
+        tiktokCaption: parsed.seo?.tiktokCaption || working.seo.tiktokCaption,
+        tiktokHashtags: parsed.seo?.tiktokHashtags?.length
+          ? parsed.seo.tiktokHashtags
+          : working.seo.tiktokHashtags,
+        viralHook: parsed.viralHook || working.seo.viralHook,
+        pinnedComment: parsed.pinnedComment || working.seo.pinnedComment,
+        thumbnailText: parsed.thumbnailText || working.seo.thumbnailText,
+        viralTitleVariants: parsed.viralTitleVariants?.length
+          ? parsed.viralTitleVariants
+          : working.seo.viralTitleVariants,
+      },
+    });
 
-  const scoreAfter = evaluateCompliance(nextProject).score;
-  return {
-    project: nextProject,
-    report: {
-      improvements:
-        parsed.improvements && parsed.improvements.length > 0
-          ? parsed.improvements
-          : ['Gemini 4 đã viết lại Hook, cân bằng cảm xúc, rút gọn đoạn cắt <= 4.8s và tối ưu tiêu đề CTR cao.'],
-      scoreBefore,
-      scoreAfter,
-      retentionBoostPct: Math.min(45, Math.max(12, Math.round(parsed.retentionBoostPct || 26))),
-      usedAi: true,
-      modelUsed: 'gemini-4-hydrogen',
-      summary:
-        parsed.summary ||
-        'Gemini 4 Hydrogen đã nâng cấp toàn diện hook mở màn, nhịp cắt an toàn YPP và bộ tiêu đề CTR cao.',
-    },
-  };
+    const scoreAfter = evaluateCompliance(nextProject).score;
+    return {
+      project: nextProject,
+      report: {
+        improvements:
+          parsed.improvements && parsed.improvements.length > 0
+            ? parsed.improvements
+            : ['AI Lumina đã viết lại Hook, cân bằng cảm xúc, rút gọn đoạn cắt <= 4.8s và tối ưu tiêu đề CTR cao.'],
+        scoreBefore,
+        scoreAfter,
+        retentionBoostPct: Math.min(45, Math.max(12, Math.round(parsed.retentionBoostPct || 26))),
+        usedAi: true,
+        modelUsed: out.modelUsed,
+        summary:
+          parsed.summary ||
+          'AI Lumina đã nâng cấp toàn diện hook mở màn, nhịp cắt an toàn YPP và bộ tiêu đề CTR cao.',
+      },
+    };
+  } catch (err) {
+    console.warn('[Gemini Optimize Fallback]', err instanceof Error ? err.message : String(err));
+    return buildHeuristicOptimize();
+  }
 }
 
 const AUTOPILOT_TUNE_SCHEMA = {
@@ -1017,7 +1046,7 @@ export async function aiTuneAutoPilotConfig(config: AutoPilotConfig): Promise<{
     sports: 'viral sports highlights breakdown',
   };
 
-  if (!apiKey) {
+  const buildHeuristicTune = () => {
     const chosenKeywords = config.topics
       .slice(0, 3)
       .map((t) => topicKeywordsMap[t] || t)
@@ -1040,75 +1069,76 @@ export async function aiTuneAutoPilotConfig(config: AutoPilotConfig): Promise<{
         `Đặt ngưỡng an toàn YPP tối thiểu ${tuned.minComplianceScore}/100 trước khi cho phép tự đăng.`,
         `Đồng bộ bộ lọc thời lượng (${tuned.durationFilter}) và preset phụ đề (${tuned.subtitlePreset}) theo khung hình ${tuned.targetFormat}.`,
       ],
-      summary:
-        'Đã tối ưu thông số Auto-Pilot theo bộ quy chuẩn tăng trưởng & an toàn YPP. Thêm Gemini API Key để AI tự nghiên cứu từ khóa trend mỗi ngày.',
+      summary: 'Đã tối ưu thông số Auto-Pilot theo bộ quy chuẩn tăng trưởng & an toàn YPP.',
     };
+  };
+
+  if (!apiKey) {
+    return buildHeuristicTune();
   }
 
-  const ai = new GoogleGenAI({ apiKey });
   const langMeta = LANGUAGE_META[config.outputLanguage] || LANGUAGE_META['vi-VN'];
-  const out = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: [
-      {
+  try {
+    const out = await createInteractionWithFallback(apiKey, GEMINI_FAST_TEXT_CHAIN, {
+      input: [
+        'Optimize this multi-region Auto-Pilot video discovery & auto-publishing pipeline config for maximum viral reach and YouTube Partner Program safety:',
+        JSON.stringify(
+          {
+            topics: config.topics,
+            regions: config.regions,
+            outputLanguage: `${langMeta.nativeName} (${config.outputLanguage})`,
+            targetFormat: config.targetFormat,
+            currentKeywords: config.customKeywords,
+            currentTone: config.tone,
+            currentSubtitle: config.subtitlePreset,
+          },
+          null,
+          2,
+        ),
+        'Return concise Vietnamese `summary` and `changes[]`, high-converting native-language search `customKeywords` matching selected regions/topics, safest high-engagement `tone`, `subtitlePreset`, `intervalHours` (4-8), `maxVideosPerRun` (2-4), and `minComplianceScore` (85-95).',
+      ].join('\n'),
+      response_format: {
         type: 'text',
-        text: [
-          'Optimize this multi-region Auto-Pilot video discovery & auto-publishing pipeline config for maximum viral reach and YouTube Partner Program safety:',
-          JSON.stringify(
-            {
-              topics: config.topics,
-              regions: config.regions,
-              outputLanguage: `${langMeta.nativeName} (${config.outputLanguage})`,
-              targetFormat: config.targetFormat,
-              currentKeywords: config.customKeywords,
-              currentTone: config.tone,
-              currentSubtitle: config.subtitlePreset,
-            },
-            null,
-            2,
-          ),
-          'Return concise Vietnamese `summary` and `changes[]`, high-converting native-language search `customKeywords` matching selected regions/topics, safest high-engagement `tone`, `subtitlePreset`, `intervalHours` (4-8), `maxVideosPerRun` (2-4), and `minComplianceScore` (85-95).',
-        ].join('\n'),
+        mime_type: 'application/json',
+        schema: AUTOPILOT_TUNE_SCHEMA,
       },
-    ],
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: AUTOPILOT_TUNE_SCHEMA,
-    },
-  });
+    });
 
-  const parsed = JSON.parse(out.output_text || '{}') as {
-    summary?: string;
-    changes?: string[];
-    customKeywords?: string;
-    tone?: ToneType;
-    subtitlePreset?: SubtitlePreset;
-    intervalHours?: number;
-    maxVideosPerRun?: number;
-    minComplianceScore?: number;
-    autoInsertMemes?: boolean;
-  };
+    const parsed = JSON.parse(out.output_text || '{}') as {
+      summary?: string;
+      changes?: string[];
+      customKeywords?: string;
+      tone?: ToneType;
+      subtitlePreset?: SubtitlePreset;
+      intervalHours?: number;
+      maxVideosPerRun?: number;
+      minComplianceScore?: number;
+      autoInsertMemes?: boolean;
+    };
 
-  const tuned: AutoPilotConfig = {
-    ...config,
-    customKeywords: parsed.customKeywords?.trim() || config.customKeywords,
-    tone: parsed.tone || config.tone,
-    subtitlePreset: parsed.subtitlePreset || config.subtitlePreset,
-    intervalHours: Math.min(24, Math.max(2, Math.round(parsed.intervalHours || 6))),
-    maxVideosPerRun: Math.min(5, Math.max(1, Math.round(parsed.maxVideosPerRun || 3))),
-    minComplianceScore: Math.min(100, Math.max(85, Math.round(parsed.minComplianceScore || 88))),
-    autoInsertMemes: typeof parsed.autoInsertMemes === 'boolean' ? parsed.autoInsertMemes : true,
-  };
+    const tuned: AutoPilotConfig = {
+      ...config,
+      customKeywords: parsed.customKeywords?.trim() || config.customKeywords,
+      tone: parsed.tone || config.tone,
+      subtitlePreset: parsed.subtitlePreset || config.subtitlePreset,
+      intervalHours: Math.min(24, Math.max(2, Math.round(parsed.intervalHours || 6))),
+      maxVideosPerRun: Math.min(5, Math.max(1, Math.round(parsed.maxVideosPerRun || 3))),
+      minComplianceScore: Math.min(100, Math.max(85, Math.round(parsed.minComplianceScore || 88))),
+      autoInsertMemes: typeof parsed.autoInsertMemes === 'boolean' ? parsed.autoInsertMemes : true,
+    };
 
-  return {
-    config: tuned,
-    usedAi: true,
-    changes:
-      parsed.changes && parsed.changes.length > 0
-        ? parsed.changes
-        : ['Gemini 4 đã tối ưu từ khóa đa quốc gia, phong cách dẫn chuyện và ngưỡng an toàn YPP.'],
-    summary:
-      parsed.summary || 'Gemini 4 Hydrogen đã tự cân chỉnh cấu hình Auto-Pilot tối ưu hiệu suất & YPP.',
-  };
+    return {
+      config: tuned,
+      usedAi: true,
+      changes:
+        parsed.changes && parsed.changes.length > 0
+          ? parsed.changes
+          : ['AI Lumina đã tối ưu từ khóa đa quốc gia, phong cách dẫn chuyện và ngưỡng an toàn YPP.'],
+      summary:
+        parsed.summary || 'AI Lumina đã tự cân chỉnh cấu hình Auto-Pilot tối ưu hiệu suất & YPP.',
+    };
+  } catch (err) {
+    console.warn('[Gemini AutoPilot Fallback]', err instanceof Error ? err.message : String(err));
+    return buildHeuristicTune();
+  }
 }

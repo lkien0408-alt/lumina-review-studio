@@ -27,6 +27,7 @@ import {
   stopMediaStream,
 } from '../../lib/webrtc';
 import { COMMUNITY_TOPICS, type CommunityPostTopic } from '../../types';
+import { ModalShell } from '../ModalShell';
 import { SPRING_SNAPPY } from '../MotionPrimitives';
 import { StreamVideo } from './StreamVideo';
 
@@ -55,6 +56,7 @@ export function LiveStreamStage() {
     hostCamOn,
     watchingLive,
     viewerRemoteStream,
+    liveConnectionState,
     liveReactionBursts,
     liveLauncherOpen,
     setLiveLauncherOpen,
@@ -65,6 +67,7 @@ export function LiveStreamStage() {
     toggleLiveMic,
     toggleLiveCam,
     endLiveStream,
+    requestLiveStreamReconnect,
     leaveLiveStream,
     sendLiveChat,
     sendLiveReaction,
@@ -214,46 +217,35 @@ export function LiveStreamStage() {
 
   return (
     <>
-      {/* Go Live Setup Launcher Modal */}
-      <AnimatePresence>
-        {liveLauncherOpen && !activeSession && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      {/* Go Live Setup Launcher Modal (Unified Modal Dimensions) */}
+      <ModalShell
+        open={liveLauncherOpen && !activeSession}
+        onClose={() => setLiveLauncherOpen(false)}
+        zIndexClass="z-[60]"
+      >
+        <div className="shrink-0 flex items-center justify-between px-5 sm:px-6 py-4 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-2.5">
+            <span className="w-9 h-9 rounded-full bg-[#EF4444]/15 text-[#EF4444] flex items-center justify-center shrink-0">
+              <Radio className="w-4 h-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-bold">Phòng Chuẩn Bị Phát Livestream</h3>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Kiểm tra Camera, Micro hoặc Chia sẻ Màn hình trước khi lên sóng trực tiếp
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
             onClick={() => setLiveLauncherOpen(false)}
+            className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-surface-muted)] hover:opacity-80"
           >
-            <motion.div
-              initial={{ scale: 0.94, y: 14 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.94, y: 14 }}
-              transition={SPRING_SNAPPY}
-              onClick={(e) => e.stopPropagation()}
-              className="apple-card w-full max-w-2xl p-5 space-y-4 shadow-[var(--shadow-float)] my-auto"
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-9 h-9 rounded-full bg-[#EF4444]/15 text-[#EF4444] flex items-center justify-center shrink-0">
-                    <Radio className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <h3 className="text-sm font-bold">Phòng Chuẩn Bị Phát Livestream</h3>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      Kiểm tra Camera, Micro hoặc Chia sẻ Màn hình trước khi lên sóng WebRTC
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setLiveLauncherOpen(false)}
-                  className="p-1.5 rounded-full hover:bg-[var(--bg-surface-muted)]"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
                 {/* Left: Live Source Preview Monitor + Device Selectors */}
                 <div className="md:col-span-6 space-y-2.5">
                   <div className="relative aspect-video rounded-2xl overflow-hidden bg-slate-950 border border-[var(--border-hairline)] flex items-center justify-center">
@@ -426,19 +418,19 @@ export function LiveStreamStage() {
                   </div>
                 </div>
               </div>
+        </div>
 
-              <button
-                type="button"
-                onClick={handleStartLive}
-                className="w-full h-11 rounded-full bg-gradient-to-r from-[#EF4444] to-[#EC4899] text-white text-xs font-bold shadow-lg flex items-center justify-center gap-2"
-              >
-                <Radio className="w-4 h-4" />
-                <span>Lên Sóng Trực Tiếp Ngay</span>
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+        <div className="shrink-0 px-5 sm:px-6 py-4 border-t border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]">
+          <button
+            type="button"
+            onClick={handleStartLive}
+            className="w-full h-11 rounded-full bg-gradient-to-r from-[#EF4444] to-[#EC4899] text-white text-xs font-bold shadow-lg flex items-center justify-center gap-2"
+          >
+            <Radio className="w-4 h-4" />
+            <span>Lên Sóng Trực Tiếp Ngay</span>
+          </button>
+        </div>
+      </ModalShell>
 
       {/* Full Interactive Live Theater (Host & Viewer) */}
       <AnimatePresence>
@@ -519,9 +511,23 @@ export function LiveStreamStage() {
                       className="w-full h-full object-contain"
                     />
                   ) : (
-                    <div className="text-center p-6 text-white/70 text-xs space-y-2">
+                    <div className="text-center p-6 text-white/70 text-xs space-y-3">
                       <Radio className="w-8 h-8 mx-auto animate-pulse text-[#EF4444]" />
-                      <p>Đang kết nối luồng video WebRTC trực tiếp từ Host...</p>
+                      <p>
+                        {liveConnectionState === 'failed'
+                          ? 'Tín hiệu phát sóng gặp trở ngại — hãy bấm nút bên dưới để đồng bộ lại luồng.'
+                          : 'Đang kết nối luồng phát trực tiếp từ Host...'}
+                      </p>
+                      {!isHost && (
+                        <button
+                          type="button"
+                          onClick={requestLiveStreamReconnect}
+                          className="px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Kết nối lại luồng</span>
+                        </button>
+                      )}
                     </div>
                   )}
 

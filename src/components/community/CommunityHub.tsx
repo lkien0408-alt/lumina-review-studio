@@ -22,7 +22,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useCommunity } from '../../context/CommunityContext';
 import { useStudio } from '../../context/StudioContext';
 import { COMMUNITY_TOPICS, type CommunityTopic } from '../../types';
-import { AnimatedSegmentedControl, SPRING_SNAPPY } from '../MotionPrimitives';
+import { AnimatedSegmentedControl, ScrollReveal, SPRING_SNAPPY, SpotlightCard } from '../MotionPrimitives';
 import { GroupRoomModal } from './GroupRoomStage';
 import { PostCard } from './PostCard';
 import { PostComposer } from './PostComposer';
@@ -283,10 +283,10 @@ export function CommunityHub() {
                 type="button"
                 onClick={switchTabIdentity}
                 className="w-full apple-btn-secondary h-9 px-3 text-[11px] flex items-center justify-center gap-1.5"
-                title="Tạo danh tính tách biệt cho tab hiện tại để test gọi & xem live 2 tab trên cùng 1 máy"
+                title="Tạo phiên hoạt động độc lập trên tab hiện tại"
               >
               <UserPlus className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Tạo Danh Tính Tab Riêng (Test 2 Tab)</span>
+              <span className="truncate">Đổi Phiên Tài Khoản Riêng</span>
             </button>
           )}
             </div>
@@ -459,7 +459,11 @@ export function CommunityHub() {
                     Không có bài chia sẻ nào khớp bộ lọc hiện tại. Hãy là người đầu tiên đăng bài cho chủ đề này!
                   </div>
                 ) : (
-                  filteredPosts.map((post) => <PostCard key={post.id} post={post} />)
+                  filteredPosts.map((post, idx) => (
+                    <ScrollReveal key={post.id} delay={Math.min(idx * 0.04, 0.2)} yOffset={14}>
+                      <PostCard post={post} />
+                    </ScrollReveal>
+                  ))
                 )}
               </div>
             </>
@@ -469,7 +473,7 @@ export function CommunityHub() {
             <div className="space-y-4">
               <div className="apple-card p-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold">Livestream Cộng Đồng (WebRTC P2P)</h3>
+                  <h3 className="text-sm font-bold">Livestream Cộng Đồng Trực Tiếp</h3>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                     Chia sẻ màn hình dựng video, giải đáp trực tiếp YPP hoặc Demo Live kể cả khi không có webcam.
                   </p>
@@ -492,10 +496,11 @@ export function CommunityHub() {
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {liveStreams.map((stream) => (
-                    <div key={stream.id} className="apple-card p-4 space-y-3">
+                    <SpotlightCard key={stream.id} className="p-4 space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="px-2 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-bold">
-                          ● ĐANG PHÁT LIVE
+                        <span className="px-2 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-bold inline-flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                          ĐANG PHÁT LIVE
                         </span>
                         <span className="text-xs font-semibold text-[var(--text-secondary)] tabular-nums">
                           {stream.viewerCount} đang xem
@@ -514,7 +519,7 @@ export function CommunityHub() {
                       >
                         Vào Xem Trực Tiếp
                       </button>
-                    </div>
+                    </SpotlightCard>
                   ))}
                 </div>
               )}
@@ -608,7 +613,7 @@ export function CommunityHub() {
               <div className="apple-inset p-3 text-[11.5px] text-[var(--text-secondary)] space-y-2">
                 <p>Hiện chỉ có bạn đang trực tuyến ở phiên này.</p>
                 <p className="text-[10.5px] text-[var(--text-tertiary)]">
-                  Mẹo: Mở tab trình duyệt thứ 2 và bấm <strong>Tạo Danh Tính Tab Riêng</strong> ở cột trái để test gọi Video 1-1 & Livestream ngay trên cùng máy!
+                  Mời bạn bè tham gia hoặc nhắn tin trực tiếp để cùng trao đổi kinh nghiệm làm video.
                 </p>
               </div>
             ) : (
@@ -647,7 +652,9 @@ export function CommunityHub() {
                         />
                       </div>
                       <div className="min-w-0">
-                        <div className="text-xs font-bold truncate">{u.displayName}</div>
+                        <div className="text-xs font-bold truncate flex items-center gap-1">
+                          <span className="truncate">{u.displayName}</span>
+                        </div>
                         <div className="text-[10px] text-[var(--text-secondary)] truncate">
                           {u.status === 'live'
                             ? 'Đang Livestream'

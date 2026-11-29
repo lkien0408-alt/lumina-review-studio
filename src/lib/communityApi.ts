@@ -11,18 +11,52 @@ import type {
   ReactionType,
 } from '../types';
 
+const AUTH_TOKEN_KEY = 'lumina_auth_token_v1';
+
 async function requestCommunityJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const headers = new Headers(init?.headers || {});
+  try {
+    const tok = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (tok && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${tok}`);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  const res = await fetch(url, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+  });
+
+  if (res.headers.get('X-Lumina-Quota-Updated') === '1' && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lumina:quota-refresh'));
+  }
+
   const rawText = await res.text();
-  let data: (T & { ok?: boolean; message?: string }) | null = null;
+  let data: (T & { ok?: boolean; code?: string; quota?: unknown; message?: string }) | null = null;
   if (rawText) {
     try {
-      data = JSON.parse(rawText) as T & { ok?: boolean; message?: string };
+      data = JSON.parse(rawText) as T & {
+        ok?: boolean;
+        code?: string;
+        quota?: unknown;
+        message?: string;
+      };
     } catch {
       throw new Error(`Phản hồi không hợp lệ từ server (${res.status}).`);
     }
   }
   if (!res.ok) {
+    if (res.status === 401 && data?.code === 'AUTH_REQUIRED' && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('lumina:auth-required', { detail: { message: data.message } }),
+      );
+    }
+    if (res.status === 429 && data?.quota && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('lumina:quota-updated', { detail: data.quota }));
+    }
     throw new Error(data?.message || `Yêu cầu cộng đồng thất bại (${res.status}).`);
   }
   if (!data) {
@@ -42,6 +76,12 @@ export function buildDmChannelId(userA: string, userB: string): string {
 }
 
 export const communityApi = {
+  getIceServers: () =>
+    requestCommunityJson<{
+      ok: boolean;
+      iceServers: RTCIceServer[];
+    }>('/api/community/ice-servers'),
+
   bootstrap: () =>
     requestCommunityJson<{
       ok: boolean;

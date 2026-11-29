@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type express from 'express';
 import { v4 as uuid } from 'uuid';
+import { dbExecute, dbQueryOne } from '../db/database.js';
 import { DATA_DIR } from '../store.js';
+import { upsertCommunityProfile } from './communityStore.js';
+import { consumeUserQuota, type QuotaBucket, type UserPlan } from './quotaService.js';
 
 export const AVATARS_DIR = path.join(DATA_DIR, 'avatars');
-const USERS_DB_PATH = path.join(DATA_DIR, 'users_db.json');
 
 const COVER_GRADIENTS = [
   'linear-gradient(135deg, #0071E3 0%, #4F46E5 100%)',
@@ -28,24 +30,34 @@ export interface AuthUser {
   avatarColor: string;
   avatarUrl?: string;
   coverGradient: string;
+  plan: UserPlan;
   isGuest: boolean;
   createdAt: string;
   lastSeenAt: string;
 }
 
-interface StoredUser extends AuthUser {
-  passwordHash: string;
+export interface AuthedRequest extends express.Request {
+  authUser?: AuthUser;
+}
+
+interface UserRow {
+  user_id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  role: string;
+  bio: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  avatar_url: string | null;
+  cover_gradient: string;
+  plan: UserPlan;
+  is_guest: number | boolean;
+  is_bot: number | boolean;
+  password_hash: string;
   salt: string;
-}
-
-interface SessionRecord {
-  userId: string;
-  expiresAt: string;
-}
-
-interface UsersDbState {
-  users: StoredUser[];
-  sessions: Record<string, SessionRecord>;
+  created_at: string;
+  last_seen_at: string;
 }
 
 export function ensureAuthDirectories(): void {
@@ -53,32 +65,31 @@ export function ensureAuthDirectories(): void {
   fs.mkdirSync(AVATARS_DIR, { recursive: true });
 }
 
-function readUsersDb(): UsersDbState {
-  ensureAuthDirectories();
-  if (!fs.existsSync(USERS_DB_PATH)) {
-    return { users: [], sessions: {} };
-  }
-  try {
-    const raw = JSON.parse(fs.readFileSync(USERS_DB_PATH, 'utf8')) as Partial<UsersDbState>;
-    return {
-      users: Array.isArray(raw.users) ? raw.users : [],
-      sessions: raw.sessions && typeof raw.sessions === 'object' ? raw.sessions : {},
-    };
-  } catch {
-    return { users: [], sessions: {} };
-  }
-}
+function rowToAuthUser(row: UserRow): AuthUser {
+  const isGuest = Boolean(Number(row.is_guest));
+  const plan: UserPlan =
+    row.plan === 'admin' || row.plan === 'pro' || row.plan === 'free' || row.plan === 'guest'
+      ? row.plan
+      : isGuest
+        ? 'guest'
+        : 'free';
 
-function writeUsersDb(db: UsersDbState): void {
-  ensureAuthDirectories();
-  const tmpPath = `${USERS_DB_PATH}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, USERS_DB_PATH);
-}
-
-function toPublicUser(u: StoredUser): AuthUser {
-  const { passwordHash: _h, salt: _s, ...pub } = u;
-  return pub;
+  return {
+    userId: row.user_id,
+    username: row.username,
+    email: row.email || '',
+    displayName: row.display_name,
+    role: row.role,
+    bio: row.bio,
+    avatarEmoji: row.avatar_emoji,
+    avatarColor: row.avatar_color,
+    avatarUrl: row.avatar_url || undefined,
+    coverGradient: row.cover_gradient,
+    plan,
+    isGuest,
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at,
+  };
 }
 
 function hashPassword(password: string, salt: string): string {
@@ -86,25 +97,24 @@ function hashPassword(password: string, salt: string): string {
 }
 
 function verifyPassword(password: string, salt: string, storedHash: string): boolean {
+  if (!storedHash || !salt) return false;
   const derived = crypto.scryptSync(password, salt, 64);
   const expected = Buffer.from(storedHash, 'hex');
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
 }
 
-function issueSession(db: UsersDbState, userId: string): string {
+async function issueSession(userId: string): Promise<string> {
   const now = Date.now();
-  // Prune expired sessions lazily
-  for (const [tok, rec] of Object.entries(db.sessions)) {
-    if (new Date(rec.expiresAt).getTime() < now) {
-      delete db.sessions[tok];
-    }
-  }
+  const nowIso = new Date(now).toISOString();
+  await dbExecute('DELETE FROM sessions WHERE expires_at < ?', [nowIso]);
+
   const token = crypto.randomBytes(32).toString('hex');
-  db.sessions[token] = {
-    userId,
-    expiresAt: new Date(now + 30 * 24 * 3600 * 1000).toISOString(),
-  };
+  const expiresAt = new Date(now + 30 * 24 * 3600 * 1000).toISOString();
+  await dbExecute(
+    'INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+    [token, userId, expiresAt, nowIso],
+  );
   return token;
 }
 
@@ -127,7 +137,22 @@ export function extractTokenFromRequest(req: express.Request): string | null {
   return null;
 }
 
-export function registerUser(input: {
+async function syncUserCommunityProfile(user: AuthUser): Promise<void> {
+  await upsertCommunityProfile({
+    userId: user.userId,
+    displayName: user.displayName,
+    avatarEmoji: user.avatarEmoji,
+    avatarColor: user.avatarColor,
+    avatarUrl: user.avatarUrl,
+    role: user.role,
+    bio: user.bio,
+    isBot: false,
+    lastSeenAt: user.lastSeenAt,
+    createdAt: user.createdAt,
+  }).catch(() => {});
+}
+
+export async function registerUser(input: {
   username: string;
   email?: string;
   password: string;
@@ -136,7 +161,7 @@ export function registerUser(input: {
   bio?: string;
   avatarEmoji?: string;
   avatarColor?: string;
-}): { user: AuthUser; token: string } {
+}): Promise<{ user: AuthUser; token: string }> {
   const username = (input.username || '').trim().toLowerCase();
   const email = (input.email || '').trim().toLowerCase();
   const password = input.password || '';
@@ -148,18 +173,33 @@ export function registerUser(input: {
     throw new Error('Mật khẩu cần ít nhất 6 ký tự.');
   }
 
-  const db = readUsersDb();
-  if (db.users.some((u) => u.username === username)) {
+  const existingByName = await dbQueryOne<{ user_id: string }>(
+    'SELECT user_id FROM users WHERE username = ?',
+    [username],
+  );
+  if (existingByName) {
     throw new Error('Tên đăng nhập đã được sử dụng.');
   }
-  if (email && db.users.some((u) => u.email && u.email === email)) {
-    throw new Error('Email này đã đăng ký tài khoản khác.');
+
+  if (email) {
+    const existingByEmail = await dbQueryOne<{ user_id: string }>(
+      "SELECT user_id FROM users WHERE email = ? AND email != ''",
+      [email],
+    );
+    if (existingByEmail) {
+      throw new Error('Email này đã đăng ký tài khoản khác.');
+    }
   }
 
+  const countRow = await dbQueryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM users');
+  const idx = Number(countRow?.cnt ?? 0);
   const now = new Date().toISOString();
-  const idx = db.users.length;
   const salt = crypto.randomBytes(16).toString('hex');
-  const user: StoredUser = {
+  const passwordHash = hashPassword(password, salt);
+  const adminUsername = (process.env.ADMIN_USERNAME || 'kienlt').trim().toLowerCase();
+  const plan: UserPlan = username === adminUsername ? 'admin' : 'free';
+
+  const user: AuthUser = {
     userId: uuid(),
     username,
     email,
@@ -169,44 +209,75 @@ export function registerUser(input: {
     avatarEmoji: (input.avatarEmoji || AVATAR_EMOJIS[idx % AVATAR_EMOJIS.length]).slice(0, 8),
     avatarColor: input.avatarColor || AVATAR_COLORS[idx % AVATAR_COLORS.length],
     coverGradient: COVER_GRADIENTS[idx % COVER_GRADIENTS.length],
+    plan,
     isGuest: false,
     createdAt: now,
     lastSeenAt: now,
-    salt,
-    passwordHash: hashPassword(password, salt),
   };
 
-  db.users.unshift(user);
-  const token = issueSession(db, user.userId);
-  writeUsersDb(db);
-  return { user: toPublicUser(user), token };
+  await dbExecute(
+    `INSERT INTO users (
+       user_id, username, email, display_name, role, bio, avatar_emoji, avatar_color,
+       avatar_url, cover_gradient, plan, is_guest, is_bot, password_hash, salt, created_at, last_seen_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, 0, ?, ?, ?, ?)`,
+    [
+      user.userId,
+      user.username,
+      user.email,
+      user.displayName,
+      user.role,
+      user.bio,
+      user.avatarEmoji,
+      user.avatarColor,
+      user.coverGradient,
+      user.plan,
+      passwordHash,
+      salt,
+      user.createdAt,
+      user.lastSeenAt,
+    ],
+  );
+
+  const token = await issueSession(user.userId);
+  await syncUserCommunityProfile(user);
+  return { user, token };
 }
 
-export function loginUser(identifier: string, password: string): { user: AuthUser; token: string } {
+export async function loginUser(
+  identifier: string,
+  password: string,
+): Promise<{ user: AuthUser; token: string }> {
   const needle = (identifier || '').trim().toLowerCase();
   if (!needle || !password) {
     throw new Error('Vui lòng nhập tên đăng nhập/email và mật khẩu.');
   }
-  const db = readUsersDb();
-  const user = db.users.find(
-    (u) => !u.isGuest && (u.username === needle || (u.email && u.email === needle)),
+
+  const row = await dbQueryOne<UserRow>(
+    `SELECT * FROM users
+     WHERE is_guest = 0 AND is_bot = 0 AND (username = ? OR (email != '' AND email = ?))
+     LIMIT 1`,
+    [needle, needle],
   );
-  if (!user || !verifyPassword(password, user.salt, user.passwordHash)) {
+  if (!row || !verifyPassword(password, row.salt, row.password_hash)) {
     throw new Error('Sai tài khoản hoặc mật khẩu.');
   }
 
-  user.lastSeenAt = new Date().toISOString();
-  const token = issueSession(db, user.userId);
-  writeUsersDb(db);
-  return { user: toPublicUser(user), token };
+  const now = new Date().toISOString();
+  await dbExecute('UPDATE users SET last_seen_at = ? WHERE user_id = ?', [now, row.user_id]);
+  const user = rowToAuthUser({ ...row, last_seen_at: now });
+  const token = await issueSession(user.userId);
+  await syncUserCommunityProfile(user);
+  return { user, token };
 }
 
-export function createGuestUser(displayName?: string): { user: AuthUser; token: string } {
-  const db = readUsersDb();
+export async function createGuestUser(
+  displayName?: string,
+): Promise<{ user: AuthUser; token: string }> {
   const num = Math.floor(1000 + Math.random() * 9000);
   const now = new Date().toISOString();
   const salt = crypto.randomBytes(16).toString('hex');
-  const user: StoredUser = {
+  const passwordHash = hashPassword(uuid(), salt);
+  const user: AuthUser = {
     userId: uuid(),
     username: `guest_${num}_${Date.now().toString(36).slice(-4)}`,
     email: '',
@@ -216,42 +287,73 @@ export function createGuestUser(displayName?: string): { user: AuthUser; token: 
     avatarEmoji: AVATAR_EMOJIS[num % AVATAR_EMOJIS.length],
     avatarColor: AVATAR_COLORS[num % AVATAR_COLORS.length],
     coverGradient: COVER_GRADIENTS[num % COVER_GRADIENTS.length],
+    plan: 'guest',
     isGuest: true,
     createdAt: now,
     lastSeenAt: now,
-    salt,
-    passwordHash: hashPassword(uuid(), salt),
   };
-  db.users.unshift(user);
-  const token = issueSession(db, user.userId);
-  writeUsersDb(db);
-  return { user: toPublicUser(user), token };
+
+  await dbExecute(
+    `INSERT INTO users (
+       user_id, username, email, display_name, role, bio, avatar_emoji, avatar_color,
+       avatar_url, cover_gradient, plan, is_guest, is_bot, password_hash, salt, created_at, last_seen_at
+     ) VALUES (?, ?, '', ?, ?, ?, ?, ?, NULL, ?, 'guest', 1, 0, ?, ?, ?, ?)`,
+    [
+      user.userId,
+      user.username,
+      user.displayName,
+      user.role,
+      user.bio,
+      user.avatarEmoji,
+      user.avatarColor,
+      user.coverGradient,
+      passwordHash,
+      salt,
+      user.createdAt,
+      user.lastSeenAt,
+    ],
+  );
+
+  const token = await issueSession(user.userId);
+  await syncUserCommunityProfile(user);
+  return { user, token };
 }
 
-export function getUserByToken(token: string | null): AuthUser | null {
+export async function getUserByToken(token: string | null): Promise<AuthUser | null> {
   if (!token) return null;
-  const db = readUsersDb();
-  const sess = db.sessions[token];
-  if (!sess) return null;
-  if (new Date(sess.expiresAt).getTime() < Date.now()) {
-    delete db.sessions[token];
-    writeUsersDb(db);
+  const row = await dbQueryOne<UserRow & { expires_at: string }>(
+    `SELECT u.*, s.expires_at
+     FROM sessions s
+     JOIN users u ON u.user_id = s.user_id
+     WHERE s.token = ?
+     LIMIT 1`,
+    [token],
+  );
+  if (!row) return null;
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    await dbExecute('DELETE FROM sessions WHERE token = ?', [token]);
     return null;
   }
-  const user = db.users.find((u) => u.userId === sess.userId);
-  return user ? toPublicUser(user) : null;
+  return rowToAuthUser(row);
 }
 
-export function revokeSession(token: string | null): void {
-  if (!token) return;
-  const db = readUsersDb();
-  if (db.sessions[token]) {
-    delete db.sessions[token];
-    writeUsersDb(db);
+export async function getRequestAuthUser(req: express.Request): Promise<AuthUser | null> {
+  const cached = (req as AuthedRequest).authUser;
+  if (cached) return cached;
+  const token = extractTokenFromRequest(req);
+  const user = await getUserByToken(token);
+  if (user) {
+    (req as AuthedRequest).authUser = user;
   }
+  return user;
 }
 
-export function updateAuthUser(
+export async function revokeSession(token: string | null): Promise<void> {
+  if (!token) return;
+  await dbExecute('DELETE FROM sessions WHERE token = ?', [token]);
+}
+
+export async function updateAuthUser(
   userId: string,
   patch: Partial<
     Pick<
@@ -259,47 +361,108 @@ export function updateAuthUser(
       'displayName' | 'role' | 'bio' | 'avatarEmoji' | 'avatarColor' | 'avatarUrl' | 'coverGradient'
     >
   >,
-): AuthUser | null {
-  const db = readUsersDb();
-  const user = db.users.find((u) => u.userId === userId);
-  if (!user) return null;
+): Promise<AuthUser | null> {
+  const row = await dbQueryOne<UserRow>('SELECT * FROM users WHERE user_id = ?', [userId]);
+  if (!row) return null;
 
-  if (typeof patch.displayName === 'string' && patch.displayName.trim()) {
-    user.displayName = patch.displayName.trim().slice(0, 48);
-  }
-  if (typeof patch.role === 'string') {
-    user.role = patch.role.trim().slice(0, 42) || 'Creator Studio';
-  }
-  if (typeof patch.bio === 'string') {
-    user.bio = patch.bio.trim().slice(0, 220);
-  }
-  if (typeof patch.avatarEmoji === 'string' && patch.avatarEmoji.trim()) {
-    user.avatarEmoji = patch.avatarEmoji.trim().slice(0, 8);
-  }
-  if (typeof patch.avatarColor === 'string' && patch.avatarColor.trim()) {
-    user.avatarColor = patch.avatarColor.trim().slice(0, 24);
-  }
-  if (patch.avatarUrl !== undefined) {
-    user.avatarUrl = patch.avatarUrl || undefined;
-  }
-  if (typeof patch.coverGradient === 'string' && patch.coverGradient.trim()) {
-    user.coverGradient = patch.coverGradient.trim();
-  }
-  user.lastSeenAt = new Date().toISOString();
-  writeUsersDb(db);
-  return toPublicUser(user);
+  const displayName =
+    typeof patch.displayName === 'string' && patch.displayName.trim()
+      ? patch.displayName.trim().slice(0, 48)
+      : row.display_name;
+  const role =
+    typeof patch.role === 'string'
+      ? patch.role.trim().slice(0, 42) || 'Creator Studio'
+      : row.role;
+  const bio = typeof patch.bio === 'string' ? patch.bio.trim().slice(0, 220) : row.bio;
+  const avatarEmoji =
+    typeof patch.avatarEmoji === 'string' && patch.avatarEmoji.trim()
+      ? patch.avatarEmoji.trim().slice(0, 8)
+      : row.avatar_emoji;
+  const avatarColor =
+    typeof patch.avatarColor === 'string' && patch.avatarColor.trim()
+      ? patch.avatarColor.trim().slice(0, 24)
+      : row.avatar_color;
+  const avatarUrl = patch.avatarUrl !== undefined ? patch.avatarUrl || null : row.avatar_url;
+  const coverGradient =
+    typeof patch.coverGradient === 'string' && patch.coverGradient.trim()
+      ? patch.coverGradient.trim()
+      : row.cover_gradient;
+  const now = new Date().toISOString();
+
+  await dbExecute(
+    `UPDATE users SET
+       display_name = ?, role = ?, bio = ?, avatar_emoji = ?,
+       avatar_color = ?, avatar_url = ?, cover_gradient = ?, last_seen_at = ?
+     WHERE user_id = ?`,
+    [displayName, role, bio, avatarEmoji, avatarColor, avatarUrl, coverGradient, now, userId],
+  );
+
+  const updated = rowToAuthUser({
+    ...row,
+    display_name: displayName,
+    role,
+    bio,
+    avatar_emoji: avatarEmoji,
+    avatar_color: avatarColor,
+    avatar_url: avatarUrl,
+    cover_gradient: coverGradient,
+    last_seen_at: now,
+  });
+  await syncUserCommunityProfile(updated);
+  return updated;
 }
 
-export function deleteAuthUser(userId: string): boolean {
-  const db = readUsersDb();
-  const before = db.users.length;
-  db.users = db.users.filter((u) => u.userId !== userId);
-  for (const [tok, rec] of Object.entries(db.sessions)) {
-    if (rec.userId === userId) delete db.sessions[tok];
-  }
-  if (db.users.length !== before) {
-    writeUsersDb(db);
-    return true;
-  }
-  return false;
+export async function deleteAuthUser(userId: string): Promise<boolean> {
+  const res = await dbExecute('DELETE FROM users WHERE user_id = ?', [userId]);
+  return res.changes > 0;
+}
+
+export function requireAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+): void {
+  getRequestAuthUser(req)
+    .then((user) => {
+      if (!user) {
+        res.status(401).json({
+          ok: false,
+          code: 'AUTH_REQUIRED',
+          message: 'Vui lòng đăng nhập để sử dụng Lumina AI Studio & Cộng đồng.',
+        });
+        return;
+      }
+      (req as AuthedRequest).authUser = user;
+      next();
+    })
+    .catch((err) => next(err));
+}
+
+export function requireQuota(costs: Partial<Record<QuotaBucket, number>>) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+    getRequestAuthUser(req)
+      .then(async (user) => {
+        if (!user) {
+          res.status(401).json({
+            ok: false,
+            code: 'AUTH_REQUIRED',
+            message: 'Vui lòng đăng nhập để sử dụng tính năng AI & dựng video.',
+          });
+          return;
+        }
+        const check = await consumeUserQuota(user, costs);
+        if (!check.ok) {
+          res.status(429).json({
+            ok: false,
+            code: 'QUOTA_EXCEEDED',
+            message: check.message,
+            quota: check.quota,
+          });
+          return;
+        }
+        res.setHeader('X-Lumina-Quota-Updated', '1');
+        next();
+      })
+      .catch((err) => next(err));
+  };
 }

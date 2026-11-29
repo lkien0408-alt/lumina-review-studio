@@ -18,12 +18,15 @@ import {
   Users,
   LogIn,
   ChevronDown,
+  Sparkles,
+  UserPlus,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CommunityProvider, useCommunity } from './context/CommunityContext';
 import { StudioProvider, useStudio, type ActiveView } from './context/StudioContext';
 import { AuthGateModal } from './components/AuthGateModal';
 import { BrandLogo } from './components/BrandLogo';
+import { ScrollytellingLanding } from './components/ScrollytellingLanding';
 import { ExpressStudio } from './components/ExpressStudio';
 import { AutoPilotView } from './components/AutoPilotView';
 import { ImportStep } from './components/ImportStep';
@@ -48,7 +51,7 @@ import {
 } from './components/MotionPrimitives';
 
 const PRO_STEPS: Array<{
-  id: Exclude<ActiveView, 'express' | 'autopilot' | 'community'>;
+  id: Exclude<ActiveView, 'intro' | 'express' | 'autopilot' | 'community'>;
   label: string;
   shortLabel: string;
   icon: typeof DownloadCloud;
@@ -60,8 +63,87 @@ const PRO_STEPS: Array<{
   { id: 'publish', label: '5. Đăng Kênh', shortLabel: 'Đăng kênh', icon: Send },
 ];
 
+function StudioAuthRequiredCard() {
+  const { openAuthModal, loginAsGuest } = useAuth();
+  const { setActiveView, notify } = useStudio();
+
+  return (
+    <div className="apple-card max-w-2xl mx-auto p-6 sm:p-8 text-center space-y-5 border border-[var(--border-strong)]">
+      <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-[#0071E3] to-[#6366F1] text-white flex items-center justify-center shadow-lg">
+        <Sparkles className="w-7 h-7" />
+      </div>
+      <div className="space-y-2">
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
+          Đăng Nhập Để Sử Dụng AI Lumina Studio
+        </h2>
+        <p className="text-xs sm:text-sm text-[var(--text-secondary)] max-w-lg mx-auto leading-relaxed">
+          AI Lumina, giọng đọc 11 ngôn ngữ và bộ dựng video đám mây đã được tích hợp sẵn. Đăng nhập tài khoản của bạn để nhận hạn mức miễn phí hằng ngày!
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        <div className="apple-inset p-3">
+          <div className="font-bold text-[var(--accent-blue)]">40 lượt AI / ngày</div>
+          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">Tài khoản Thành Viên</div>
+        </div>
+        <div className="apple-inset p-3">
+          <div className="font-bold text-[var(--accent-green)]">10 lượt Render / ngày</div>
+          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">Xuất Cloud không giật</div>
+        </div>
+        <div className="apple-inset p-3">
+          <div className="font-bold text-[#8B5CF6]">40 lần Nghe Thử</div>
+          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">So sánh trước mọi giọng</div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+        <button
+          type="button"
+          onClick={() => openAuthModal('login')}
+          className="apple-btn-primary h-10 px-5 text-xs font-bold flex items-center gap-1.5"
+        >
+          <LogIn className="w-4 h-4" />
+          <span>Đăng Nhập</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => openAuthModal('register')}
+          className="apple-btn-secondary h-10 px-5 text-xs font-semibold flex items-center gap-1.5"
+        >
+          <UserPlus className="w-4 h-4 text-[var(--accent-blue)]" />
+          <span>Tạo Tài Khoản Miễn Phí</span>
+        </button>
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const g = await loginAsGuest();
+              notify(`Đang trải nghiệm nhanh với ${g.displayName} (8 AI/ngày)`, 'success');
+            } catch (err) {
+              notify(err instanceof Error ? err.message : 'Lỗi tạo phiên khách', 'error');
+            }
+          }}
+          className="apple-btn-secondary h-10 px-4 text-xs"
+        >
+          Dùng Thử Khách (8 AI)
+        </button>
+      </div>
+
+      <div>
+        <button
+          type="button"
+          onClick={() => setActiveView('intro')}
+          className="text-xs font-semibold text-[var(--accent-blue)] hover:underline"
+        >
+          ← Quay lại xem Giới thiệu 3D 5 bước
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function StudioShell() {
-  const { user: authUser, openAuthModal } = useAuth();
+  const { user: authUser, quota, loadingAuth, openAuthModal } = useAuth();
   const {
     darkMode,
     toggleDarkModeWithWave,
@@ -83,6 +165,10 @@ function StudioShell() {
 
   const isProStep = ['import', 'script', 'voice', 'render', 'publish'].includes(activeView);
   const isCommunityView = activeView === 'community';
+  const isIntroView = activeView === 'intro';
+  const needsStudioAuth = !isIntroView && !isCommunityView && !loadingAuth && !authUser;
+  const isFullWidthStage = isCommunityView || isIntroView || needsStudioAuth;
+
   const yppScore = compliance?.score ?? 0;
   const yppBadgeColor =
     yppScore >= 85
@@ -152,11 +238,12 @@ function StudioShell() {
       {/* Sleek Single Cinema Top Bar (Zero Clutter) */}
       <header className="sticky top-0 z-40 apple-glass-bar border-b border-[var(--border-hairline)]">
         <div className="max-w-[1380px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
-          {/* Left: Clickable Brand Logo */}
+          {/* Left: Clickable Brand Logo -> Scrollytelling 3D Intro */}
           <button
             type="button"
-            onClick={() => setActiveView('express')}
+            onClick={() => setActiveView(isIntroView ? 'express' : 'intro')}
             className="text-left min-w-0 shrink-0 focus:outline-none"
+            title={isIntroView ? 'Mở AI Studio' : 'Xem trang giới thiệu 3D'}
           >
             <BrandLogo subtitle={isCommunityView ? 'Lumina Connect' : 'AI Review Studio'} />
           </button>
@@ -207,7 +294,7 @@ function StudioShell() {
             })}
           </nav>
 
-          {/* Right: Dynamic Island + Utilities + Facebook Account Menu */}
+          {/* Right: Dynamic Island + Quota Pill + Utilities + Account */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <AnimatePresence>
               {activeLiveTask && (
@@ -232,7 +319,7 @@ function StudioShell() {
               )}
             </AnimatePresence>
 
-            {compliance && !isCommunityView && (
+            {compliance && !isCommunityView && !isIntroView && authUser && (
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.94 }}
@@ -256,7 +343,7 @@ function StudioShell() {
               whileTap={{ scale: 0.94 }}
               onClick={() => setSettingsOpen(true)}
               className="relative w-9 h-9 rounded-full apple-btn-secondary flex items-center justify-center"
-              title="Cài đặt API Key, OAuth & Cookies Server"
+              title="Trạng thái AI Tích Hợp Sẵn, OAuth & Hệ thống"
             >
               <Settings className="w-4 h-4" />
               <span
@@ -269,14 +356,14 @@ function StudioShell() {
               />
             </motion.button>
 
-            {/* Facebook-style Account Pill */}
+            {/* Facebook-style Account Pill with Daily Quota Indicator */}
             {authUser ? (
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={() => openAuthModal('profile')}
-                className="apple-btn-secondary h-9 pl-1 pr-2.5 sm:pr-3 text-xs font-semibold flex items-center gap-2 max-w-[145px]"
-                title="Tài khoản & Hồ sơ cá nhân"
+                className="apple-btn-secondary h-9 pl-1 pr-2.5 sm:pr-3 text-xs font-semibold flex items-center gap-2 max-w-[185px]"
+                title="Tài khoản, Hồ sơ & Hạn mức hằng ngày"
               >
                 {authUser.avatarUrl ? (
                   <img
@@ -293,6 +380,11 @@ function StudioShell() {
                   </span>
                 )}
                 <span className="hidden sm:inline truncate">{authUser.displayName}</span>
+                {quota && (
+                  <span className="hidden lg:inline px-1.5 py-0.5 rounded-full bg-[var(--accent-blue-soft)] text-[var(--accent-blue)] text-[10px] font-bold tabular-nums shrink-0">
+                    {quota.aiCredits.remaining} AI
+                  </span>
+                )}
               </motion.button>
             ) : (
               <motion.button
@@ -334,9 +426,9 @@ function StudioShell() {
           )}
         </AnimatePresence>
 
-        {/* Contextual Pro 5-Step Cinema Stepper (Visible ONLY in Biên Tập Pro) */}
+        {/* Contextual Pro 5-Step Cinema Stepper */}
         <AnimatePresence>
-          {isProStep && (
+          {isProStep && authUser && (
             <motion.div
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
@@ -420,28 +512,58 @@ function StudioShell() {
       </header>
 
       {/* Main Responsive Stage */}
-      <main className="relative z-10 flex-1 max-w-[1380px] w-full mx-auto px-3 sm:px-6 pt-5 pb-24 md:pb-10 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <section className={isCommunityView ? 'xl:col-span-12 min-w-0' : 'xl:col-span-8 min-w-0'}>
-          {!isCommunityView && <GeminiQuickBar />}
+      <main className="relative z-10 flex-1 max-w-[1380px] w-full mx-auto px-3 sm:px-6 pt-5 pb-10 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <section className={isFullWidthStage ? 'xl:col-span-12 min-w-0' : 'xl:col-span-8 min-w-0'}>
+          {!isCommunityView && !isIntroView && <GeminiQuickBar />}
           <FluidPageStage viewKey={activeView} direction={viewDirection}>
-            {activeView === 'express' && <ExpressStudio />}
-            {activeView === 'autopilot' && <AutoPilotView />}
-            {activeView === 'community' && <CommunityHub />}
-            {activeView === 'import' && <ImportStep />}
-            {activeView === 'script' && <ScriptStep />}
-            {activeView === 'voice' && <VoiceStep />}
-            {activeView === 'render' && <RenderStep />}
-            {activeView === 'publish' && <PublishStep />}
+            {activeView === 'intro' ? (
+              <ScrollytellingLanding />
+            ) : needsStudioAuth ? (
+              <StudioAuthRequiredCard />
+            ) : (
+              <>
+                {activeView === 'express' && <ExpressStudio />}
+                {activeView === 'autopilot' && <AutoPilotView />}
+                {activeView === 'community' && <CommunityHub />}
+                {activeView === 'import' && <ImportStep />}
+                {activeView === 'script' && <ScriptStep />}
+                {activeView === 'voice' && <VoiceStep />}
+                {activeView === 'render' && <RenderStep />}
+                {activeView === 'publish' && <PublishStep />}
+              </>
+            )}
           </FluidPageStage>
         </section>
 
-        {/* Desktop XL Right Inspector Rail (Studio Only) */}
-        {!isCommunityView && (
+        {/* Desktop XL Right Inspector Rail (Signed-in Studio Only) */}
+        {!isFullWidthStage && (
           <section className="hidden xl:block xl:col-span-4 min-w-0">
             <CompliancePanel />
           </section>
         )}
       </main>
+
+      {/* Global Clean Footer */}
+      <footer className="relative z-10 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 backdrop-blur-md pb-20 md:pb-5">
+        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 md:pr-56 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-[var(--text-primary)]">Lumina Review Studio</span>
+            <span>•</span>
+            <span>Sáng tạo Video Review AI & Cộng Đồng Creator</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveView('intro')}
+              className="hover:text-[var(--accent-blue)] transition-colors font-medium"
+            >
+              Giới thiệu 3D
+            </button>
+            <span>•</span>
+            <span className="font-bold text-[var(--text-primary)] tracking-tight">by kienlt</span>
+          </div>
+        </div>
+      </footer>
 
       {/* Tablet / Mobile Slide-over Preview & YPP Drawer */}
       <AnimatePresence>

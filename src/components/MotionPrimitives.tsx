@@ -1,4 +1,4 @@
-import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, ChevronDown, Moon, Sun } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type OutputLanguage } from '../types';
@@ -392,4 +392,60 @@ export function ThemeMorphButton({
       {showLabel && <span>{darkMode ? 'Sáng' : 'Tối'}</span>}
     </motion.button>
   );
+}
+
+export function ScrollReveal({
+  children,
+  className = '',
+  delay = 0,
+  yOffset = 22,
+}: {
+  children: ReactNode;
+  className?: string;
+  delay?: number;
+  yOffset?: number;
+}) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: yOffset, scale: 0.985 }}
+      whileInView={{ opacity: 1, y: 0, scale: 1 }}
+      viewport={{ once: true, amount: 0.14 }}
+      transition={{ duration: 0.48, delay, ease: EASE_APPLE }}
+      className={className}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+export function AnimatedNumber({ value }: { value: number | undefined | null }) {
+  const [display, setDisplay] = useState(0);
+  const prevRef = useRef(0);
+
+  useEffect(() => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return;
+    const from = prevRef.current;
+    const to = value;
+    prevRef.current = to;
+    if (from === to) {
+      setDisplay(to);
+      return;
+    }
+    const start = performance.now();
+    const duration = 680;
+    let raf = 0;
+    const step = (now: number) => {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setDisplay(Math.round(from + (to - from) * eased));
+      if (p < 1) {
+        raf = window.requestAnimationFrame(step);
+      }
+    };
+    raf = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(raf);
+  }, [value]);
+
+  if (typeof value !== 'number') return <>--</>;
+  return <>{display.toLocaleString('vi-VN')}</>;
 }
